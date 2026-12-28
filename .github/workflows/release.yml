@@ -102,7 +102,9 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        # `--locked` so the published, signed binaries are built from exactly
+        # the audited Cargo.lock rather than whatever cargo resolves at tag time.
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package tar.gz asset
         if: matrix.archive == 'tar'
