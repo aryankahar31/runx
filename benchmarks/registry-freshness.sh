@@ -55,11 +55,35 @@ python_platform() {
     esac
 }
 
+# api.github.com rate-limits unauthenticated requests to 60/hour per IP, and
+# shared CI runner IPs exhaust that budget, so the vendor fetch returns 403.
+# Authenticate when a token is available; stay anonymous locally without one.
+gh_curl() {
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" "$@"
+    else
+        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 "$@"
+    fi
+}
+
 # Ground truth: the newest release the vendor's canonical index advertises.
+#
+# Node ships pre-releases (`v27.0.0-alpha.0.5.0`) at the head of index.json.
+# runx only resolves installable three-part stable versions (version.rs's
+# `Version::parse` rejects any non-numeric component), so the ground truth
+# must apply the same filter or it compares against a version runx will
+# never pick.
 latest_node() {
     curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 https://nodejs.org/dist/index.json | python3 -c '
-import json, sys
-print(json.load(sys.stdin)[0]["version"].lstrip("v"))'
+import json, re, sys
+for release in json.load(sys.stdin):
+    version = release.get("version", "").lstrip("vV")
+    if re.fullmatch(r"\d+\.\d+\.\d+", version):
+        print(version)
+        break
+else:
+    raise SystemExit("no stable three-part node release in index.json")'
 }
 
 latest_go() {
@@ -69,7 +93,7 @@ print(next(r for r in json.load(sys.stdin) if r["stable"])["version"].lstrip("go
 }
 
 latest_bun() {
-    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 "https://api.github.com/repos/oven-sh/bun/releases?per_page=100" | python3 -c '
+    gh_curl "https://api.github.com/repos/oven-sh/bun/releases?per_page=100" | python3 -c '
 import json, re, sys
 best = None
 for r in json.load(sys.stdin):
@@ -89,7 +113,7 @@ latest_python() {
         echo "skip: python-build-standalone asset names are platform-specific and $(uname -s)/$(uname -m) is not mapped" >&2
         return 2
     fi
-    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 "https://api.github.com/repos/astral-sh/python-build-standalone/releases?per_page=10" | python3 -c '
+    gh_curl "https://api.github.com/repos/astral-sh/python-build-standalone/releases?per_page=10" | python3 -c '
 import json, re, sys
 plat = sys.argv[1]
 pat = re.compile(r"cpython-(\d+)\.(\d+)\.(\d+)\+.*" + re.escape(plat) + r".*install_only\.tar\.gz$")

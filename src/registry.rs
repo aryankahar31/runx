@@ -768,6 +768,26 @@ mod tests {
         );
     }
 
+    /// Node publishes pre-releases at the head of `index.json`
+    /// (`v27.0.0-alpha.0.5.0`). They are not installable stable downloads, so
+    /// resolution must skip them and pick the newest three-part release.
+    #[test]
+    fn node_index_skips_prereleases() {
+        let body = r#"[
+            {"version":"v27.0.0-alpha.0.5.0"},
+            {"version":"v27.0.0-alpha.0.4.0"},
+            {"version":"v26.15.1"},
+            {"version":"v26.15.0-rc.1"}
+        ]"#;
+
+        let versions = parse_node_index(body);
+        assert_eq!(
+            versions,
+            vec![v("26.15.1")],
+            "alpha and rc tags must not be resolvable targets"
+        );
+    }
+
     #[test]
     fn node_index_handles_garbage_without_panicking() {
         assert!(parse_node_index("<html>503</html>").is_empty());
