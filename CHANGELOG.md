@@ -6,7 +6,7 @@ tags and each tag's GitHub release notes (`gh release view`). Entries marked
 that release has no notes; every line is verifiable against the linked
 compare view or commit.
 
-## Unreleased
+## v0.7.3 — 2026-12-29
 
 Maintenance release. No new runtimes, commands, or configuration keys; no
 breaking changes to the CLI, `runx.toml`, or `runx.lock` formats.
