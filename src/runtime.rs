@@ -781,8 +781,23 @@ fn resolve_java(version: &str) -> Result<RuntimeSpec> {
         expected_sha256: Some(asset.sha256),
         archive_kind,
         executable: executable_name("java"),
-        bin_dirs: vec![PathBuf::from("bin")],
+        bin_dirs: vec![java_bin_dir()],
     })
+}
+
+/// Relative `bin` directory inside an extracted Temurin JDK.
+///
+/// macOS builds ship as a `.jdk` bundle: after the single wrapping directory is
+/// stripped, the layout is `Contents/Home/bin/java`, not `bin/java`. Linux and
+/// Windows builds put `bin` at the root. Verified against
+/// `OpenJDK26U-jdk_aarch64_mac_hotspot_26.0.2_10.tar.gz`, whose entries are all
+/// under `jdk-26.0.2+10/Contents/Home/`.
+fn java_bin_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("Contents").join("Home").join("bin")
+    } else {
+        PathBuf::from("bin")
+    }
 }
 
 /// Resolve the Temurin JDK archive and SHA-256 for one exact version.
@@ -915,6 +930,13 @@ fn try_write_java_cache(
             cached_at_secs: now_secs(),
         },
     );
+    // RUNX_HOME may not exist yet on a first run, and `fs::write` does not
+    // create parents: without this the first `java` resolve always warned
+    // "failed to update Java release cache: No such file or directory" and
+    // then re-fetched the Adoptium metadata on every later run.
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::write(path, serde_json::to_string_pretty(&cache)?)?;
     Ok(())
 }
@@ -1117,6 +1139,24 @@ mod tests {
          "package":{"link":"https://example.invalid/jdk12.tar.gz","checksum":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}
       ]}
     ]"#;
+
+    /// macOS Temurin archives are `.jdk` bundles: the executable sits at
+    /// `Contents/Home/bin/java` once the wrapping directory is stripped, while
+    /// Linux and Windows put `bin` at the root. Hardcoding `bin` made every
+    /// macOS `java` install fail with "did not find the expected executable".
+    #[test]
+    fn java_bin_dir_matches_the_platform_archive_layout() {
+        let bin = java_bin_dir();
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                bin,
+                PathBuf::from("Contents").join("Home").join("bin"),
+                "macOS JDK bundles nest the runtime under Contents/Home"
+            );
+        } else {
+            assert_eq!(bin, PathBuf::from("bin"));
+        }
+    }
 
     #[test]
     fn java_asset_selection_picks_the_newest_jdk_build() {
