@@ -4,14 +4,24 @@ on:
     - cron: "0 3 * * 1"
   workflow_dispatch: {}
 
+# Read-only: the job reads public release metadata and uploads an artifact.
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
       - name: Verify runx resolves against vendor indexes
+        # api.github.com allows 60 unauthenticated requests/hour per IP; shared
+        # runner IPs exhaust that and the bun/python ground-truth fetches 403.
+        # The default token only needs read access to public release metadata.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash benchmarks/registry-freshness.sh target/release/runx
       - name: Upload results
         if: always()

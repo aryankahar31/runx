@@ -624,11 +624,14 @@ fn install_command() -> Result<()> {
                  Using npm because package-lock.json has higher priority.\n\
                  Skipping {}.",
                 detection.label,
+                // Only the non-npm JS managers from `is_js_manager` reach here.
+                // A new JS manager added there but not here must degrade to a
+                // vaguer warning, never panic on a diagnostic path.
                 match &detection.manager {
                     dep::DepManager::Pnpm { .. } => "pnpm-lock.yaml",
                     dep::DepManager::Yarn { .. } => "yarn.lock",
                     dep::DepManager::Bun { .. } => "bun.lock / bun.lockb / bunfig.toml",
-                    _ => unreachable!(),
+                    _ => "its lockfile",
                 },
                 detection.label
             );

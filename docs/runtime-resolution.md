@@ -50,9 +50,9 @@ is a recorded snapshot, not a live claim about today's latest releases:
 
 | Runtime | Vendor latest | runx resolved | Status |
 | :-- | :-- | :-- | :--: |
-| node | 26.7.0 | 26.7.0 | ✅ |
-| go | 1.26.5 | 1.26.5 | ✅ |
-| bun | 1.3.14 | 1.3.14 | ✅ |
-| python | 3.14.7 | 3.14.7 | ✅ |
+| node | 26.15.1 | 26.15.1 | ✅ |
+| go | 1.27.5 | 1.27.5 | ✅ |
+| bun | 1.5.0 | 1.5.0 | ✅ |
+| python | 3.15.3 | 3.15.3 | ✅ |
 
-Honest caveats: the python index is heavy (10 pages of python-build-standalone releases, ~15 MB each), so the weekly CI run exercises it on GitHub's own network, which is the environment runx users in CI hit — it passes there even when it is too slow for a laptop. The 6-hour cache means a release published within the last 6 hours may not yet appear in runx's resolution; rerun after the window for a clean check. The unauthenticated GitHub API (60 requests/hour/IP) is the practical ceiling for the python and bun lookups; a weekly run uses a fraction of it.
+Honest caveats: the python index is heavy (10 pages of python-build-standalone releases, ~15 MB each), so the weekly CI run exercises it on GitHub's own network, which is the environment runx users in CI hit — it passes there even when it is too slow for a laptop. The 6-hour cache means a release published within the last 6 hours may not yet appear in runx's resolution; rerun after the window for a clean check. The python and bun ground-truth lookups go through the GitHub API, which allows only 60 unauthenticated requests/hour/IP; shared CI runner IPs exhaust that budget and return 403, so the workflow passes `github.token` to authenticate those two fetches. Node's `index.json` lists pre-releases (`v27.0.0-alpha.0.5.0`) ahead of stable ones, and the ground-truth parser filters to three-part stable versions to match what runx will actually resolve.
