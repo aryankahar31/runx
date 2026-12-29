@@ -40,6 +40,15 @@ static DIRECT_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 /// degrades to direct with a warning rather than failing every request).
 static PROXIED_AGENT: OnceLock<Option<ureq::Agent>> = OnceLock::new();
 
+/// Process-wide HTTPS-only proxied agent.
+///
+/// A proxy is precisely the position from which an HTTPS-to-cleartext redirect
+/// can be injected, so proxied `https://` traffic needs the same `https_only`
+/// enforcement as direct traffic. The proxy connection itself is still reached
+/// over whatever scheme the proxy URL specifies; `https_only` constrains the
+/// request being proxied, not the hop to the proxy.
+static PROXIED_HTTPS_AGENT: OnceLock<Option<ureq::Agent>> = OnceLock::new();
+
 /// Build an agent with explicit timeouts.
 ///
 /// Plain HTTP is permitted: this is the constructor the loopback-fixture tests
@@ -79,46 +88,58 @@ fn direct_agent() -> &'static ureq::Agent {
     DIRECT_AGENT.get_or_init(|| agent_with_timeouts(CONNECT_TIMEOUT, READ_TIMEOUT))
 }
 
-fn proxied_agent(proxy_url: &str) -> Option<&'static ureq::Agent> {
-    PROXIED_AGENT
-        .get_or_init(|| match ureq::Proxy::new(proxy_url) {
-            Ok(proxy) => Some(
-                ureq::AgentBuilder::new()
-                    .timeout_connect(CONNECT_TIMEOUT)
-                    .timeout_read(READ_TIMEOUT)
-                    .timeout_write(READ_TIMEOUT)
-                    .user_agent(USER_AGENT)
-                    .proxy(proxy)
-                    .build(),
-            ),
-            Err(err) => {
-                eprintln!(
-                    "Warning: ignoring unusable proxy setting {proxy_url:?} ({err}); \
+fn proxied_agent(proxy_url: &str, https_only: bool) -> Option<&'static ureq::Agent> {
+    let cell = if https_only {
+        &PROXIED_HTTPS_AGENT
+    } else {
+        &PROXIED_AGENT
+    };
+    cell.get_or_init(|| match ureq::Proxy::new(proxy_url) {
+        Ok(proxy) => Some(
+            agent_builder(CONNECT_TIMEOUT, READ_TIMEOUT)
+                .https_only(https_only)
+                .proxy(proxy)
+                .build(),
+        ),
+        Err(err) => {
+            eprintln!(
+                "Warning: ignoring unusable proxy setting {proxy_url:?} ({err}); \
                      connecting directly"
-                );
-                None
-            }
-        })
-        .as_ref()
+            );
+            None
+        }
+    })
+    .as_ref()
 }
 
 /// The agent for `url`: the proxied agent when the environment configures a
 /// proxy that applies to this host, the direct agent otherwise. TLS, checksum
 /// and signature verification are unchanged either way — a proxy only relays
 /// the same verified bytes.
+///
+/// Each of those two cases comes in an HTTPS-only and a permissive flavour. An
+/// `https://` request always gets the HTTPS-only one, so a redirect cannot
+/// downgrade it to cleartext — including when a proxy is in the path, which is
+/// exactly where such a redirect would be injected. A URL that is *already*
+/// cleartext is only ever an in-crate loopback fixture and keeps the permissive
+/// agent, which would otherwise reject it on the first hop.
 fn agent_for_url(url: &str) -> &'static ureq::Agent {
     let host = host_of(url);
     let configured = pick_proxy(|name| std::env::var(name).ok());
+    let https_only = !url_is_cleartext(url);
     match (configured, host) {
         (Some(proxy_url), Some(host)) if !host_is_no_proxy(&host) => {
-            proxied_agent(&proxy_url).unwrap_or_else(direct_agent)
+            proxied_agent(&proxy_url, https_only).unwrap_or_else(|| direct_agent_for(https_only))
         }
-        // An `https://` request must not be downgradable by a redirect. A
-        // request that is *already* cleartext is a deliberate loopback fixture
-        // and keeps the permissive agent; an HTTPS-only agent would reject it
-        // on the first hop.
-        _ if !url_is_cleartext(url) => https_only_agent(),
-        _ => direct_agent(),
+        _ => direct_agent_for(https_only),
+    }
+}
+
+fn direct_agent_for(https_only: bool) -> &'static ureq::Agent {
+    if https_only {
+        https_only_agent()
+    } else {
+        direct_agent()
     }
 }
 
@@ -419,6 +440,43 @@ mod tests {
         assert!(
             std::ptr::eq(agent_for_url("http://127.0.0.1:1/x"), direct_agent()),
             "an explicitly cleartext fixture URL keeps the permissive agent"
+        );
+    }
+
+    /// A proxy is the most natural place to inject an HTTPS-to-cleartext
+    /// redirect, so proxied `https://` traffic must get an `https_only` agent
+    /// too — not the permissive proxied one.
+    ///
+    /// Builds the agent directly rather than through `proxied_agent`, whose
+    /// `OnceLock` would cache this throwaway proxy URL for the rest of the
+    /// process and break `requests_route_through_the_configured_proxy`.
+    #[test]
+    fn proxied_https_traffic_is_also_https_only() {
+        let proxy = ureq::Proxy::new("http://127.0.0.1:1").expect("proxy parses");
+        let proxied = agent_builder(CONNECT_TIMEOUT, READ_TIMEOUT)
+            .https_only(true)
+            .proxy(proxy)
+            .build();
+
+        let err = proxied
+            .get("http://127.0.0.1:1/cleartext")
+            .call()
+            .expect_err("the https-only proxied agent must refuse cleartext");
+        assert_eq!(
+            err.kind(),
+            ureq::ErrorKind::InsecureRequestHttpsOnly,
+            "expected an https_only rejection, got: {err}"
+        );
+    }
+
+    /// The two proxied flavours must live in separate cells, so the permissive
+    /// one cannot displace the HTTPS-only one (or vice versa) for the rest of
+    /// the process.
+    #[test]
+    fn proxied_agent_flavours_use_separate_cells() {
+        assert!(
+            !std::ptr::eq(&raw const PROXIED_AGENT, &raw const PROXIED_HTTPS_AGENT),
+            "https-only and permissive proxied agents must not share a cell"
         );
     }
 
