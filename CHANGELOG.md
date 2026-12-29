@@ -38,6 +38,14 @@ breaking changes to the CLI, `runx.toml`, or `runx.lock` formats.
 
 ### Security
 
+- **HTTPS-to-cleartext redirect downgrades are refused.** Every production URL
+  runx builds is a hardcoded `https://` constant, but nothing stopped a server
+  from answering one with a `3xx` to `http://`, and `ureq` follows up to five
+  redirects with `https_only` unset. Checksum and Sigstore verification would
+  still reject tampered bytes, but the cleartext fetch itself should not
+  happen. `https://` traffic now uses an `https_only` agent, enforced by `ureq`
+  per redirect hop; the permissive agent remains only for the in-crate loopback
+  test fixtures. No environment variable can re-enable a downgrade.
 - Updated `serde_json` to 1.0.157, `url` to 2.5.9, `rustix` to 1.1.7, and
   `pin-project-lite` to 0.2.19, clearing the four advisories and two warnings
   that had failed every Audit workflow run since #50: RUSTSEC-2026-0650,

@@ -98,9 +98,24 @@ Supply-chain hardening:
 - The registry-freshness workflow gained least-privilege permissions and a
   20-minute timeout.
 
-No security guarantee was weakened. Archive containment, checksum and Sigstore
-verification, `GITHUB_TOKEN` host scoping, and the `resolve_runtime` validation
-chokepoint are unchanged.
+### HTTPS-to-cleartext redirect downgrades are refused
+
+Every production URL runx builds is a hardcoded `https://` constant, but
+nothing stopped a server — or anyone controlling DNS or a proxy — from
+answering one with a `3xx` redirect to `http://`. `ureq` follows up to five
+redirects and had `https_only` unset, so a release index or runtime archive
+could be fetched in cleartext.
+
+Checksum and Sigstore verification would still have rejected tampered bytes;
+this stops the cleartext fetch from happening at all. `https://` traffic now
+goes through an `https_only` agent, which `ureq` enforces per redirect hop, so
+a downgrade is refused mid-chain. The permissive agent remains only for the
+in-crate tests that serve fixtures from a loopback listener. No environment
+variable can re-enable a downgrade.
+
+No other security guarantee was weakened. Archive containment, checksum and
+Sigstore verification, `GITHUB_TOKEN` host scoping, and the `resolve_runtime`
+validation chokepoint are unchanged.
 
 ## Added
 
