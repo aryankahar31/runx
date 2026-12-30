@@ -6,6 +6,13 @@ tags and each tag's GitHub release notes (`gh release view`). Entries marked
 that release has no notes; every line is verifiable against the linked
 compare view or commit.
 
+## Unreleased
+
+### Fixed
+
+- `runx --locked <key>` now suggests `runx run <key> --locked`, just as
+  `runx <key> --locked` already does.
+
 ## v0.7.3 — 2026-12-29
 
 Maintenance release. No new runtimes, commands, or configuration keys; no

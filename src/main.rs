@@ -231,8 +231,43 @@ enum CacheAction {
     Dir,
 }
 
+fn locked_hint(key: &str) -> String {
+    format!("`--locked` needs the explicit form: `runx run {key} --locked`")
+}
+
+// Clap rejects a leading --locked before dispatch_external can see the key.
+fn misplaced_locked_key() -> Option<String> {
+    let mut args = env::args_os()
+        .skip(1)
+        .filter(|arg| !arg.to_str().is_some_and(|s| GLOBAL_FLAGS.contains(&s)));
+    if args.next()? != "--locked" {
+        return None;
+    }
+    let key = args.next()?.into_string().ok()?;
+    if key.is_empty()
+        || key.starts_with('-')
+        || key == "help"
+        || RESERVED_COMMANDS.contains(&key.as_str())
+    {
+        return None;
+    }
+    Some(key)
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|mut err| {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+        if err.kind() == ErrorKind::UnknownArgument {
+            if let Some(key) = misplaced_locked_key() {
+                err.insert(
+                    ContextKind::Suggested,
+                    ContextValue::StyledStrs(vec![locked_hint(&key).into()]),
+                );
+            }
+        }
+        err.exit()
+    });
     flags::init_with_frozen(cli.json, cli.quiet, cli.offline, cli.frozen);
 
     if let Err(err) = run(cli) {
@@ -349,7 +384,7 @@ fn dispatch_external(args: Vec<String>, install: bool) -> Result<()> {
                 "Hint: `{flag}` is a runx flag, so it goes before the command: `runx {flag} {key}`"
             )
         } else if junk.iter().any(|arg| arg == "--locked") {
-            format!("Hint: `--locked` needs the explicit form: `runx run {key} --locked`")
+            format!("Hint: {}", locked_hint(&key))
         } else {
             format!(
                 "Hint: pass arguments after `--`: `runx {key} -- {junk}`",

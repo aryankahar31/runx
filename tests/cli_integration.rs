@@ -2587,6 +2587,39 @@ fn missing_deps_no_lockfile_falls_back_to_npm() {
     );
 }
 
+#[test]
+fn locked_before_the_key_suggests_the_explicit_run_form() {
+    let dir = tmp();
+    write_config(dir.path(), "dev = \"echo should-not-run\"\n");
+
+    for args in [
+        &["--locked", "dev"][..],
+        &["--offline", "--locked", "dev"],
+        &["--locked", "--quiet", "dev"],
+    ] {
+        let output = runx(dir.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("unexpected argument '--locked'"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("runx run dev --locked"), "{stderr}");
+    }
+
+    for args in [
+        &["--locked"][..],
+        &["--locked", "cache"],
+        &["--unrelated", "--locked", "dev"],
+        &["cache", "--locked", "dev"],
+    ] {
+        let output = runx(dir.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(!stderr_of(&output).contains("runx run "), "{args:?}");
+    }
+}
+
 /// A runx flag placed after the command key must be named as such. The generic
 /// "pass it after `--`" advice told users to forward `--install` to the child,
 /// where it silently does nothing — found by using the released v0.6.1 binary.
