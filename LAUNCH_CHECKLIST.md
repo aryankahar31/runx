@@ -5,8 +5,9 @@ The GitHub release and crates.io publication are complete. The package is
 `runx`. The release is at
 https://github.com/aryankahar31/runx/releases/tag/v0.7.3.
 
-The remaining items below are manual. Homebrew is published for 0.7.3; npm is
-still on 0.7.2 pending re-authentication; Winget awaits review ([microsoft/winget-pkgs#483384](https://github.com/microsoft/winget-pkgs/pull/483384)), Scoop is pending its v0.7.3 update, AUR is blocked on Arch's registration freeze, and
+All four official distribution channels are published and independently
+verified for 0.7.3: GitHub Releases, crates.io, npm, and the Homebrew tap. The
+remaining items below are manual. Winget awaits review ([microsoft/winget-pkgs#483384](https://github.com/microsoft/winget-pkgs/pull/483384)), Scoop is pending its v0.7.3 update, AUR is blocked on Arch's registration freeze, and
 Nix is still unfinished. No social post has been made. The website copy is
 updated and live at
 https://runx-cli.vercel.app/ (website workflow run `44303757173` succeeded).
@@ -29,7 +30,7 @@ packaging/render.sh 0.7.3 /tmp/runx-v0.7.3-dist /tmp/runx-v0.7.3-rendered
 These files are templates for review and submission. Nix source and Cargo
 hashes remain placeholders until its build step below succeeds.
 
-## 2. Publish the npm wrapper (PENDING for v0.7.3 — npm auth expired)
+## 2. Publish the npm wrapper (done — v0.7.3 published)
 
 ```sh
 cd packaging/npm
@@ -39,9 +40,9 @@ npm publish --access public
 npm view runx-launcher@0.7.3 version
 ```
 
-Published as `runx-launcher@0.7.2`. **v0.7.3 is not yet on npm**: `npm whoami`
-returned 401 during the v0.7.3 release, so publication was deliberately skipped
-rather than retried blindly. Run `npm login`, then the commands above.
+Published as `runx-launcher@0.7.3`; the commands above are the record of how.
+The account uses `auth-and-writes` two-factor auth, so `npm publish` needs a
+one-time password (`--otp=<code>`) or an interactive terminal.
 
 ## 3. Submit the Homebrew formula (done — v0.7.3 published)
 

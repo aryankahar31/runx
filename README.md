@@ -109,9 +109,10 @@ If your workflow needs full IDE tooling, build orchestration, or platform-specif
 > Behind a network that blocks Fastly (`raw.githubusercontent.com`)? Use the jsDelivr mirror:
 > `curl -fsSL https://cdn.jsdelivr.net/gh/aryankahar31/runx@main/install.sh | sh`
 
-The v0.7.3 install scripts and release binaries are available, the
-`runx-launcher` crate is published on crates.io, the npm wrapper is published as
-`runx-launcher`, and Homebrew is available via
+All four official channels are live for v0.7.3: the install scripts and release
+binaries, the [`runx-launcher`](https://crates.io/crates/runx-launcher) crate on
+crates.io, the [`runx-launcher`](https://www.npmjs.com/package/runx-launcher)
+npm wrapper, and Homebrew via
 [`aryankahar31/homebrew-tap`](https://github.com/aryankahar31/homebrew-tap) (`brew install aryankahar31/tap/runx-launcher`). Winget,
 Scoop, AUR, and Nix remain planned / pending their separate
 submissions; the AUR `runx-launcher-bin` package waits for Arch to reopen
