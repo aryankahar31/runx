@@ -2,9 +2,10 @@
 
 ## Getting started
 
-New contributors cannot push directly to `main` (enforced by the `main-protection` ruleset). Browse issues labeled [`good first issue`](https://github.com/aryankahar31/runx/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) to find a small starting task, then use the fork workflow:
+New contributors cannot push directly to `main` (enforced by the `main-protection` ruleset). Browse issues labeled [`good first issue`](https://github.com/aryankahar31/runx/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) to find a small starting task, then fork the repository on GitHub and clone your fork:
 
 ```bash
+# First click "Fork" on https://github.com/aryankahar31/runx to create your copy
 git clone https://github.com/<your-username>/runx.git && cd runx
 git remote add upstream https://github.com/aryankahar31/runx.git
 git checkout -b docs/short-description   # or feat/…, fix/…, chore/…
@@ -20,7 +21,7 @@ git checkout -b docs/short-description   # or feat/…, fix/…, chore/…
 
 **Local equivalents for CI jobs** (see `.github/workflows/ci.yml`):
 
-- Test matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`): `cargo fmt -- --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked`.
+- Test matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`): `cargo fmt -- --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`, `cargo test --locked`, `cargo build --release --locked`, and the fresh-project smoke test (runs the release binary against a temp `runx.toml` and verifies the downloaded Node version; see the smoke test steps in `.github/workflows/ci.yml`).
 - MSRV (`1.88`): `cargo +1.88 check --all-features --locked`.
 - Packaging templates: `packaging/validate.sh` and `cd packaging/npm && npm test`.
 - Coverage (Linux, >=85% lines): `cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines=85`.
