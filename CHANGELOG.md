@@ -10,6 +10,8 @@ compare view or commit.
 
 ### Fixed
 
+- `runx cache clean` and `runx cache prune` now preview abandoned downloads
+  and leave them intact without `--yes`, even when no runtimes qualify.
 - `runx --locked <key>` now suggests `runx run <key> --locked`, just as
   `runx <key> --locked` already does.
 

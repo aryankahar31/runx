@@ -1246,6 +1246,76 @@ fn cache_size_totals_the_cache() {
     assert!(stdout.contains("Total:"), "{stdout}");
 }
 
+#[cfg(unix)]
+fn plant_stale_staging(home: &Path) -> std::path::PathBuf {
+    let staging = home
+        .join("runtimes")
+        .join("node")
+        .join(".staging-20.11.0-1-1-1");
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("fragment"), vec![0u8; 8]).unwrap();
+
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    fs::File::open(&staging)
+        .unwrap()
+        .set_modified(older)
+        .unwrap();
+    staging
+}
+
+#[cfg(unix)]
+fn check_staging_cleanup(command: &str, with_runtime: bool) {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let stale = plant_stale_staging(&home);
+    let recent = home.join("runtimes/node/.staging-20.11.0-2-2-2");
+    fs::create_dir_all(&recent).unwrap();
+    fs::write(recent.join("fragment"), b"partial").unwrap();
+    let runtime = with_runtime.then(|| plant_runtime(&home, "node", "20.11.0", true));
+
+    let mut previews = vec![vec!["cache", command]];
+    if command == "prune" {
+        previews.push(vec!["cache", command, "--dry-run"]);
+    }
+    for args in previews {
+        let output = runx_with_home(dir.path(), &home, &args);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert!(
+            stale.join("fragment").is_file(),
+            "{args:?} deleted stale staging"
+        );
+        assert!(recent.join("fragment").is_file());
+        if let Some(root) = &runtime {
+            assert!(root.is_dir());
+        }
+        let stdout = stdout_of(&output);
+        assert!(stdout.contains("1 incomplete download"), "{stdout}");
+        assert!(stdout.contains("--yes"), "{stdout}");
+    }
+
+    let output = runx_with_home(dir.path(), &home, &["cache", command, "--yes"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    assert!(!stale.exists());
+    assert!(recent.join("fragment").is_file());
+    if let Some(root) = runtime {
+        assert!(!root.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_clean_only_removes_stale_staging_when_confirmed() {
+    check_staging_cleanup("clean", false);
+    check_staging_cleanup("clean", true);
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_prune_only_removes_stale_staging_when_confirmed() {
+    check_staging_cleanup("prune", false);
+    check_staging_cleanup("prune", true);
+}
+
 /// Deleting every cached runtime is destructive and easy to mistype, so it must
 /// be a dry run until explicitly confirmed.
 #[test]
@@ -1644,18 +1714,7 @@ fn doctor_flags_empty_orphan_directories() {
 fn doctor_flags_abandoned_staging_downloads() {
     let dir = tmp();
     let home = dir.path().join("home");
-    let staging = home
-        .join("runtimes")
-        .join("node")
-        .join(".staging-20.11.0-1-1-1");
-    fs::create_dir_all(&staging).unwrap();
-    fs::write(staging.join("fragment"), vec![0u8; 8]).unwrap();
-
-    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
-    fs::File::open(&staging)
-        .unwrap()
-        .set_modified(older)
-        .unwrap();
+    plant_stale_staging(&home);
 
     let output = runx_with_home(dir.path(), &home, &["doctor"]);
     assert_eq!(

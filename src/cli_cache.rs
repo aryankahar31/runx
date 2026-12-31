@@ -154,17 +154,46 @@ fn remove_all(entries: &[cache::CacheEntry]) -> Result<()> {
     Ok(())
 }
 
-/// Clear stale staging directories, returning how many were removed.
-fn clear_stale_staging(home: &Path) -> Result<usize> {
-    let stale = cache::stale_staging(home)?;
-    for path in &stale {
-        cache::discard_staging(path);
+/// Apply the same confirmation policy to runtimes and abandoned downloads,
+/// even when no installed runtimes qualify.
+fn clean_selection(
+    home: &Path,
+    entries: &[cache::CacheEntry],
+    confirmed: bool,
+    command: &str,
+    empty_message: &str,
+) -> Result<()> {
+    if !confirmed {
+        let incomplete = cache::stale_staging(home)?.len();
+        if entries.is_empty() && incomplete == 0 {
+            println!("{empty_message}");
+            return Ok(());
+        }
+        if !entries.is_empty() {
+            report_runtimes(entries);
+        }
+        if incomplete > 0 {
+            println!("Would remove {incomplete} incomplete download(s).");
+        }
+        println!("\nRe-run with `{command} --yes` to delete.");
+        return Ok(());
     }
-    Ok(stale.len())
+
+    remove_all(entries)?;
+    let staging = cache::stale_staging(home)?;
+    if !staging.is_empty() {
+        for path in &staging {
+            cache::discard_staging(path);
+        }
+        println!("Removed {} incomplete download(s).", staging.len());
+    } else if entries.is_empty() {
+        println!("{empty_message}");
+    }
+    Ok(())
 }
 
-/// Print what would be removed and how to confirm.
-fn report_dry_run(entries: &[cache::CacheEntry], command: &str) {
+/// List the runtimes selected for removal.
+fn report_runtimes(entries: &[cache::CacheEntry]) {
     let total: u64 = entries.iter().map(|entry| entry.size_bytes).sum();
     let now = cache::now_secs();
 
@@ -183,7 +212,6 @@ fn report_dry_run(entries: &[cache::CacheEntry], command: &str) {
             age = format_age(entry, now)
         );
     }
-    println!("\nRe-run with `{command} --yes` to delete.");
 }
 
 pub fn cache_dir() -> Result<()> {
@@ -203,32 +231,16 @@ pub fn cache_clean(confirmed: bool) -> Result<()> {
     let home = cache::runx_home()?;
     let entries = cache::list_cached(&home)?;
 
-    if entries.is_empty() {
-        let cleared = clear_stale_staging(&home)?;
-        println!(
-            "Nothing to clean.{}",
-            if cleared > 0 {
-                format!(" Removed {cleared} incomplete download(s).")
-            } else {
-                String::new()
-            }
-        );
-        return Ok(());
+    clean_selection(
+        &home,
+        &entries,
+        confirmed,
+        "runx cache clean",
+        "Nothing to clean.",
+    )?;
+    if confirmed && !entries.is_empty() {
+        println!("Cache cleaned.");
     }
-
-    // Deleting every runtime is destructive and easy to mistype, so it is a
-    // dry run unless explicitly confirmed.
-    if !confirmed {
-        report_dry_run(&entries, "runx cache clean");
-        return Ok(());
-    }
-
-    remove_all(&entries)?;
-    let cleared = clear_stale_staging(&home)?;
-    if cleared > 0 {
-        println!("Removed {cleared} incomplete download(s).");
-    }
-    println!("Cache cleaned.");
     Ok(())
 }
 
@@ -247,33 +259,13 @@ pub fn cache_prune(older_than_days: u64, confirmed: bool) -> Result<()> {
         })
         .collect();
 
-    if stale.is_empty() {
-        let cleared = clear_stale_staging(&home)?;
-        println!(
-            "No runtimes unused for {older_than_days}+ days.{}",
-            if cleared > 0 {
-                format!(" Removed {cleared} incomplete download(s).")
-            } else {
-                String::new()
-            }
-        );
-        return Ok(());
-    }
-
-    if !confirmed {
-        report_dry_run(
-            &stale,
-            &format!("runx cache prune --older-than {older_than_days}"),
-        );
-        return Ok(());
-    }
-
-    remove_all(&stale)?;
-    let cleared = clear_stale_staging(&home)?;
-    if cleared > 0 {
-        println!("Removed {cleared} incomplete download(s).");
-    }
-    Ok(())
+    clean_selection(
+        &home,
+        &stale,
+        confirmed,
+        &format!("runx cache prune --older-than {older_than_days}"),
+        &format!("No runtimes unused for {older_than_days}+ days."),
+    )
 }
 
 #[cfg(test)]
