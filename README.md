@@ -331,6 +331,63 @@ runx --offline dev    # block runx network operations, not child networking
 runx --install dev    # install project dependencies before running the command
 ```
 
+### Reading the cache path from scripts
+
+`runx cache dir` prints the runtime cache directory. With `--json` it returns that
+path as structured data, so a script never has to guess where the cache lives when
+`RUNX_HOME` changes:
+
+```console
+$ runx --json cache dir
+{"path":"/home/user/.runx/runtimes"}
+```
+
+The JSON has a single field, `path`, and its value is the **cache directory** —
+`RUNX_HOME` plus `runtimes` — not `RUNX_HOME` itself. The command is read-only: it
+prints the path and never downloads or touches a runtime.
+
+Parse the field with the tool you already have. Keep `runx`'s output in a variable and
+check its exit status first: inside a pipeline a failing `runx` would otherwise leave
+`cache_dir` empty while `jq` or `sed` still exit 0. With `jq`:
+
+```sh
+json=$(runx --json cache dir) || exit 1
+cache_dir=$(printf '%s\n' "$json" | jq -r .path)
+```
+
+Without `jq`, any POSIX `sed` or `awk` works. The path is the only field and is
+quoted in the JSON, so a field extractor is safe even when the path contains spaces.
+The `sed` pattern stops at the closing quote, so it assumes the path itself has no
+`"` or `\`; JSON escapes those, so use `jq` (or another JSON parser) when the path
+may contain them:
+
+```sh
+json=$(runx --json cache dir) || exit 1
+cache_dir=$(printf '%s\n' "$json" \
+  | sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+```
+
+The result is the cache directory and ends in `runtimes`. To get `RUNX_HOME`
+back from it, take the parent directory:
+
+```sh
+runx_home=$(dirname -- "$cache_dir")   # /home/user/.runx
+```
+
+`cache_dir` has to be non-empty before this line: `dirname` of an empty string returns
+`.`, which is why the examples above stop when `runx` fails.
+
+`--` keeps `dirname` from reading a leading `-` as an option. This holds whether
+`RUNX_HOME` is set or left at its default, because runx computes the cache
+directory from `RUNX_HOME` (or `~/.runx`) and reports the result directly. A
+relative `RUNX_HOME` is kept as given, so the printed cache directory is relative
+too. Use the parsed path to point other tools at the cache, for example to check
+that it exists:
+
+```sh
+[ -d "$cache_dir" ] && echo "runtime cache at $cache_dir"
+```
+
 ### Dependency installation
 
 `runx install` detects the project's package manager and installs dependencies using the runx-managed runtime. Supported managers:
