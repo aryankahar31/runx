@@ -1443,6 +1443,9 @@ fn doctor_warns_when_multiple_runx_binaries_are_on_path() {
         stdout.contains("Warning: Multiple `runx` binaries found on PATH:"),
         "missing duplicate warning:\n{stdout}"
     );
+    // Windows temp paths can use short names while doctor prints canonical paths.
+    let current = fs::canonicalize(current).unwrap();
+    let other = fs::canonicalize(other).unwrap();
     assert!(
         stdout.contains(&format!("{} (currently running)", current.display())),
         "current executable was not identified:\n{stdout}"
