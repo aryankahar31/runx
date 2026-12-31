@@ -44,6 +44,20 @@ A generic `package.json` is **not** a Bun indicator: Node projects contain one w
 | 1 | `.go-version` | Plain text (mise/asdf convention) |
 | 2 | `go.mod` → `go` directive | Plain text; the `toolchain` directive is ignored |
 
+> **Go toolchain re-execution.** runx installs and launches exactly the Go
+> version it reports, but Go 1.21+ may then re-execute itself as a *different*
+> toolchain, downloaded into the module cache, when `GOTOOLCHAIN` is set to a
+> specific version. That setting can come from the environment, from
+> `go env -w` (stored in `$GOENV`, e.g.
+> `~/Library/Application Support/go/env` on macOS), or from a `toolchain`
+> directive in `go.mod`. When that happens `go version` prints the re-executed
+> toolchain, not the one runx installed, while `runx which go` still shows
+> runx's binary. This is Go's own behavior and runx does not override it:
+> runx isolates `PATH`, not the rest of your environment. Run
+> `GOTOOLCHAIN=local go version` (or `go env GOTOOLCHAIN`) to confirm which
+> toolchain is in effect, and set `GOTOOLCHAIN=local` if you want runx's pin to
+> be authoritative.
+
 ### Deno
 
 Detected from `.dvmrc` / `.deno-version`, or an explicit entry in `runx.toml`.

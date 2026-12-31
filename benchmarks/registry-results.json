@@ -1,6 +1,6 @@
 {
-  "node": {"status": "pass", "vendor_latest": "26.13.1", "runx_resolved": "26.13.1"},
-  "go": {"status": "pass", "vendor_latest": "1.27.4", "runx_resolved": "1.27.4"},
-  "bun": {"status": "pass", "vendor_latest": "1.4.5", "runx_resolved": "1.4.5"},
-  "python": {"status": "pass", "vendor_latest": "3.15.2", "runx_resolved": "3.15.2"}
+  "node": {"status": "pass", "vendor_latest": "26.15.1", "runx_resolved": "26.15.1"},
+  "go": {"status": "pass", "vendor_latest": "1.27.5", "runx_resolved": "1.27.5"},
+  "bun": {"status": "pass", "vendor_latest": "1.5.0", "runx_resolved": "1.5.0"},
+  "python": {"status": "pass", "vendor_latest": "3.15.3", "runx_resolved": "3.15.3"}
 }

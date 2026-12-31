@@ -65,6 +65,18 @@ python_platform() {
     esac
 }
 
+# api.github.com rate-limits unauthenticated requests to 60/hour per IP, and
+# shared CI runner IPs exhaust that budget, so the vendor fetch returns 403.
+# Authenticate when a token is available; stay anonymous locally without one.
+gh_curl() {
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" "$@"
+    else
+        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 "$@"
+    fi
+}
+
 # Ground truth: newest release the vendor advertises (both raw latest and stable X.Y.Z).
 # Output is tab-separated: <raw_latest>\t<stable_latest>
 latest_node() {
@@ -110,7 +122,7 @@ print(f"{raw}\t{stable}")'
 }
 
 latest_bun() {
-    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 "https://api.github.com/repos/oven-sh/bun/releases?per_page=100" | python3 -c '
+    gh_curl "https://api.github.com/repos/oven-sh/bun/releases?per_page=100" | python3 -c '
 import json, re, sys
 data = json.load(sys.stdin)
 if not data:
@@ -135,7 +147,7 @@ latest_python() {
         echo "skip: python-build-standalone asset names are platform-specific and $(uname -s)/$(uname -m) is not mapped" >&2
         return 2
     fi
-    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 "https://api.github.com/repos/astral-sh/python-build-standalone/releases?per_page=10" | python3 -c '
+    gh_curl "https://api.github.com/repos/astral-sh/python-build-standalone/releases?per_page=10" | python3 -c '
 import json, re, sys
 plat = sys.argv[1]
 data = json.load(sys.stdin)
