@@ -20,6 +20,12 @@ An unrelated crates.io project named `runx` exists; this tool's package is
 `runx-launcher`, while its installed binary and Rust library crate are both
 named `runx`.
 
+<div align="center">
+
+![runx demo: zero-config Node 20.11.0 detection from .nvmrc, SHA-256 verification, isolated execution, and warm-cache run with no global Node installed](demo/runx.gif)
+
+</div>
+
 ```text
 $ runx dev
 No runx.toml found — detected from project files:
@@ -86,33 +92,38 @@ If your workflow needs full IDE tooling, build orchestration, or platform-specif
 
 ## Quick Start
 
-| Channel | v0.7.1 status | Command / destination |
+| Channel | v0.7.3 status | Command / destination |
 | --- | --- | --- |
 | Install script (macOS / Linux) | Available now | `curl -fsSL https://raw.githubusercontent.com/aryankahar31/runx/main/install.sh \| sh` |
 | Install script (Windows) | Available now | `iwr https://raw.githubusercontent.com/aryankahar31/runx/main/install.ps1 \| iex` |
 | GitHub release binaries | Available now | [Releases](https://github.com/aryankahar31/runx/releases) |
 | Cargo | Available now | `cargo install runx-launcher` (installs `runx`) |
 | cargo-binstall | Available now | `cargo binstall runx-launcher` (installs `runx`) |
-| npm | Planned / pending submission | `npx --package runx-launcher -- runx dev` |
-| Homebrew | Planned / pending submission | `brew install aryankahar31/runx/runx-launcher` |
+| npm | Available now | `npx runx-launcher dev` (or `npx --package runx-launcher -- runx dev`) |
+| Homebrew | Available now | `brew install aryankahar31/tap/runx-launcher` (installs `runx`) |
 | Winget | Planned / pending submission | `winget install aryankahar31.runx-launcher` |
-| Scoop | Planned / pending submission | `scoop install runx-launcher` |
-| AUR | Planned / pending submission | `runx-launcher-bin` |
+| Scoop | Planned / pending submission | `scoop bucket add aryankahar31 https://github.com/aryankahar31/scoop-bucket; scoop install runx-launcher` |
+| AUR | Planned / pending submission | `yay -S runx-launcher-bin` (Waiting for Arch AUR registration to reopen) |
 | Nix | Planned / pending submission | `runx-launcher` flake package |
 
 > Behind a network that blocks Fastly (`raw.githubusercontent.com`)? Use the jsDelivr mirror:
 > `curl -fsSL https://cdn.jsdelivr.net/gh/aryankahar31/runx@main/install.sh | sh`
 
-The v0.7.1 install scripts and release binaries are available, and the
-`runx-launcher` crate is published on crates.io. npm, Homebrew, Winget, Scoop,
-AUR, and Nix remain planned / pending their separate submissions. The release
+All four official channels are live for v0.7.3: the install scripts and release
+binaries, the [`runx-launcher`](https://crates.io/crates/runx-launcher) crate on
+crates.io, the [`runx-launcher`](https://www.npmjs.com/package/runx-launcher)
+npm wrapper, and Homebrew via
+[`aryankahar31/homebrew-tap`](https://github.com/aryankahar31/homebrew-tap) (`brew install aryankahar31/tap/runx-launcher`). Winget,
+Scoop, AUR, and Nix remain planned / pending their separate
+submissions; the AUR `runx-launcher-bin` package waits for Arch to reopen
+registration. The release
 workflow renders package versions and archive digests; downstream packages
 still need review and publication. See [`LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md).
 
 For published releases, the curl and PowerShell installers verify the release
 archive's SHA-256 checksum — see [Security](#security).
 
-> **Upgrading from v0.6.x:** run `runx self update` (the `upgrade` alias exists from v0.7.0).
+Upgrading from v0.6.x: run `runx self update` (the `upgrade` alias exists from v0.7.0). If `runx --version` shows an old version after installing a second way, run `which -a runx` and remove the duplicate.
 
 Initialize a project:
 
@@ -245,9 +256,9 @@ Headline numbers on warm cache (macOS, Apple silicon, zsh — full method in [do
 
 | Measurement | Mean |
 | :-- | --: |
-| Complete `runx <key>` run, warm cache | 11.4 ms |
+| Complete `runx <key>` run, warm cache | 11.0 ms |
 | Runx overhead before your command starts | ~0.25 ms, **once per invocation** |
-| Interactive zsh startup with mise activation | +18.6 ms versus the no-hook baseline |
+| Interactive zsh startup with mise activation | +19.7 ms versus the no-hook baseline |
 
 This benchmark measures shell startup with an empty config versus one that
 loads `mise activate`; it does not measure repeated prompt renders. Runx has no

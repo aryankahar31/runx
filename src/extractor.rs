@@ -834,6 +834,37 @@ mod tests {
         }
     }
 
+    /// A malicious tarball can declare set-user-ID on an executable. The zip
+    /// path masks the mode explicitly (`set_zip_permissions`); the tar path
+    /// relies on `tar::Entry::unpack`, which masks to `0o777` unless
+    /// `set_preserve_permissions(true)` is opted into. runx never opts in, so
+    /// SUID/SGID/sticky bits cannot survive extraction. Pinned here so that
+    /// enabling permission preservation cannot silently grant them.
+    #[cfg(unix)]
+    #[test]
+    fn tar_entries_cannot_set_suid_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tmp();
+        let destination = dir.path().join("dest");
+        fs::create_dir_all(&destination).unwrap();
+
+        extract_tar_gz(
+            vec![(file_header("pkg/bin/runtime", 2, 0o7755), b"xx".to_vec())],
+            &destination,
+        )
+        .expect("extraction should succeed");
+
+        let extracted = destination.join("bin/runtime");
+        let mode = fs::metadata(&extracted).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o7000,
+            0,
+            "tar metadata must not set setuid/setgid/sticky bits"
+        );
+        assert_eq!(mode & 0o111, 0o111, "keep executable permissions");
+    }
+
     /// The runx release archives (unlike runtime archives) put the binary at
     /// the root; the non-stripping extractor must keep it, while the default
     /// extractor drops root-level files (that is why self-update uses it).

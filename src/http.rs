@@ -40,55 +40,106 @@ static DIRECT_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 /// degrades to direct with a warning rather than failing every request).
 static PROXIED_AGENT: OnceLock<Option<ureq::Agent>> = OnceLock::new();
 
+/// Process-wide HTTPS-only proxied agent.
+///
+/// A proxy is precisely the position from which an HTTPS-to-cleartext redirect
+/// can be injected, so proxied `https://` traffic needs the same `https_only`
+/// enforcement as direct traffic. The proxy connection itself is still reached
+/// over whatever scheme the proxy URL specifies; `https_only` constrains the
+/// request being proxied, not the hop to the proxy.
+static PROXIED_HTTPS_AGENT: OnceLock<Option<ureq::Agent>> = OnceLock::new();
+
 /// Build an agent with explicit timeouts.
+///
+/// Plain HTTP is permitted: this is the constructor the loopback-fixture tests
+/// use directly. Production traffic goes through [`get`], which selects an
+/// HTTPS-only agent instead.
 pub fn agent_with_timeouts(connect: Duration, read: Duration) -> ureq::Agent {
+    agent_builder(connect, read).build()
+}
+
+fn agent_builder(connect: Duration, read: Duration) -> ureq::AgentBuilder {
     ureq::AgentBuilder::new()
         .timeout_connect(connect)
         .timeout_read(read)
         .timeout_write(read)
         .user_agent(USER_AGENT)
-        .build()
+}
+
+/// Process-wide HTTPS-only agent, used for every `https://` request.
+///
+/// `https_only` is checked by `ureq` in `connect_socket`, which runs for the
+/// initial request *and for every redirect hop*, so a vendor (or anyone
+/// controlling DNS or a proxy) answering an `https://` URL with a `3xx` to
+/// `http://` is refused mid-chain rather than silently fetching an archive in
+/// cleartext. Checksum and Sigstore verification would still catch tampered
+/// bytes; this stops the cleartext fetch from happening at all.
+static HTTPS_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn https_only_agent() -> &'static ureq::Agent {
+    HTTPS_AGENT.get_or_init(|| {
+        agent_builder(CONNECT_TIMEOUT, READ_TIMEOUT)
+            .https_only(true)
+            .build()
+    })
 }
 
 fn direct_agent() -> &'static ureq::Agent {
     DIRECT_AGENT.get_or_init(|| agent_with_timeouts(CONNECT_TIMEOUT, READ_TIMEOUT))
 }
 
-fn proxied_agent(proxy_url: &str) -> Option<&'static ureq::Agent> {
-    PROXIED_AGENT
-        .get_or_init(|| match ureq::Proxy::new(proxy_url) {
-            Ok(proxy) => Some(
-                ureq::AgentBuilder::new()
-                    .timeout_connect(CONNECT_TIMEOUT)
-                    .timeout_read(READ_TIMEOUT)
-                    .timeout_write(READ_TIMEOUT)
-                    .user_agent(USER_AGENT)
-                    .proxy(proxy)
-                    .build(),
-            ),
-            Err(err) => {
-                eprintln!(
-                    "Warning: ignoring unusable proxy setting {proxy_url:?} ({err}); \
+fn proxied_agent(proxy_url: &str, https_only: bool) -> Option<&'static ureq::Agent> {
+    let cell = if https_only {
+        &PROXIED_HTTPS_AGENT
+    } else {
+        &PROXIED_AGENT
+    };
+    cell.get_or_init(|| match ureq::Proxy::new(proxy_url) {
+        Ok(proxy) => Some(
+            agent_builder(CONNECT_TIMEOUT, READ_TIMEOUT)
+                .https_only(https_only)
+                .proxy(proxy)
+                .build(),
+        ),
+        Err(err) => {
+            eprintln!(
+                "Warning: ignoring unusable proxy setting {proxy_url:?} ({err}); \
                      connecting directly"
-                );
-                None
-            }
-        })
-        .as_ref()
+            );
+            None
+        }
+    })
+    .as_ref()
 }
 
 /// The agent for `url`: the proxied agent when the environment configures a
 /// proxy that applies to this host, the direct agent otherwise. TLS, checksum
 /// and signature verification are unchanged either way — a proxy only relays
 /// the same verified bytes.
+///
+/// Each of those two cases comes in an HTTPS-only and a permissive flavour. An
+/// `https://` request always gets the HTTPS-only one, so a redirect cannot
+/// downgrade it to cleartext — including when a proxy is in the path, which is
+/// exactly where such a redirect would be injected. A URL that is *already*
+/// cleartext is only ever an in-crate loopback fixture and keeps the permissive
+/// agent, which would otherwise reject it on the first hop.
 fn agent_for_url(url: &str) -> &'static ureq::Agent {
     let host = host_of(url);
     let configured = pick_proxy(|name| std::env::var(name).ok());
+    let https_only = !url_is_cleartext(url);
     match (configured, host) {
         (Some(proxy_url), Some(host)) if !host_is_no_proxy(&host) => {
-            proxied_agent(&proxy_url).unwrap_or_else(direct_agent)
+            proxied_agent(&proxy_url, https_only).unwrap_or_else(|| direct_agent_for(https_only))
         }
-        _ => direct_agent(),
+        _ => direct_agent_for(https_only),
+    }
+}
+
+fn direct_agent_for(https_only: bool) -> &'static ureq::Agent {
+    if https_only {
+        https_only_agent()
+    } else {
+        direct_agent()
     }
 }
 
@@ -199,6 +250,21 @@ pub fn get(url: &str) -> ureq::Request {
     request
 }
 
+/// True when the caller's URL is already cleartext.
+///
+/// A plain-HTTP request is only ever made deliberately: the in-crate tests
+/// serve fixtures from a loopback listener. Every URL runx builds in production
+/// is a hardcoded `https://` constant, so this returns false on a real run, and
+/// the agent chosen for it enforces HTTPS on every redirect hop.
+///
+/// This is deliberately **not** driven by an environment variable: a downgrade
+/// cannot be switched on by anything a user or an attacker sets.
+fn url_is_cleartext(url: &str) -> bool {
+    url.split("://")
+        .next()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http"))
+}
+
 /// `Authorization: Bearer <token>` for api.github.com requests, from the
 /// optional `GITHUB_TOKEN` env var. `None` for every other host, so an
 /// exported token cannot leak to nodejs.org, go.dev or a GitHub CDN.
@@ -265,6 +331,154 @@ pub fn backoff_delay(attempt: u32) -> Duration {
 mod tests {
     use super::*;
     use std::{io::Read, net::TcpListener, thread};
+
+    /// The agent used for production (`https://`) traffic must refuse a
+    /// cleartext hop. A vendor, or anyone controlling DNS or a proxy, can
+    /// answer an `https://` URL with a `3xx` to `http://`; `ureq` checks
+    /// `https_only` in `connect_socket`, which runs for every redirect hop, so
+    /// the downgrade is refused instead of fetching the archive in cleartext.
+    ///
+    /// Driven against a loopback listener: the agent must reject the request
+    /// before connecting, so the listener never sees one.
+    #[test]
+    fn the_production_agent_refuses_cleartext() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().expect("addr");
+
+        let result = https_only_agent()
+            .get(&format!("http://{addr}/archive.tar.gz"))
+            .call();
+
+        let err = result.expect_err("a cleartext request must be refused");
+        assert_eq!(
+            err.kind(),
+            ureq::ErrorKind::InsecureRequestHttpsOnly,
+            "expected an https_only rejection, got: {err}"
+        );
+        drop(listener);
+    }
+
+    /// The guarantee that matters is per-*hop*: a server answering with a
+    /// `3xx` to a cleartext URL must not be followed. Driven with two loopback
+    /// servers — one redirecting to the other — so the enforcement point is
+    /// exercised on the redirect, not only on the initial request.
+    ///
+    /// The permissive agent follows the redirect and reaches the payload; the
+    /// HTTPS-only agent refuses. Both start from the same cleartext URL, so the
+    /// only difference is `https_only`.
+    #[test]
+    fn https_only_is_enforced_on_redirect_hops() {
+        use std::io::Write;
+
+        fn spawn(response: String) -> (String, thread::JoinHandle<bool>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr").to_string();
+            let handle = thread::spawn(move || {
+                listener.set_nonblocking(false).expect("blocking listener");
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buffer = [0u8; 1024];
+                        let _ = stream.read(&mut buffer);
+                        let _ = stream.write_all(response.as_bytes());
+                        true
+                    }
+                    Err(_) => false,
+                }
+            });
+            (addr, handle)
+        }
+
+        // The redirect target: reaching it at all means the downgrade happened.
+        let (target, target_served) = spawn(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nPWNED".to_string(),
+        );
+        let (redirector, _) = spawn(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{target}/payload\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+
+        // Baseline: the permissive agent does follow the cleartext redirect.
+        let followed = direct_agent()
+            .get(&format!("http://{redirector}/start"))
+            .call()
+            .expect("baseline request should succeed")
+            .into_string()
+            .expect("baseline body");
+        assert_eq!(
+            followed, "PWNED",
+            "baseline: the permissive agent should follow the redirect"
+        );
+        assert!(
+            target_served.join().unwrap_or(false),
+            "baseline: the redirect target should have been reached"
+        );
+
+        // The production agent refuses the same chain at the first cleartext hop.
+        let (redirector2, _) = spawn(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{target}/payload\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        let err = https_only_agent()
+            .get(&format!("http://{redirector2}/start"))
+            .call()
+            .expect_err("the https-only agent must refuse cleartext");
+        assert_eq!(err.kind(), ureq::ErrorKind::InsecureRequestHttpsOnly);
+    }
+
+    /// `agent_for_url` must hand `https://` URLs the HTTPS-only agent, and keep
+    /// the permissive one for the deliberate loopback fixtures. Compared by
+    /// pointer: these are process-wide singletons.
+    #[test]
+    fn https_urls_get_the_https_only_agent() {
+        assert!(
+            std::ptr::eq(
+                agent_for_url("https://nodejs.org/dist/index.json"),
+                https_only_agent()
+            ),
+            "production https traffic must use the https-only agent"
+        );
+        assert!(
+            std::ptr::eq(agent_for_url("http://127.0.0.1:1/x"), direct_agent()),
+            "an explicitly cleartext fixture URL keeps the permissive agent"
+        );
+    }
+
+    /// A proxy is the most natural place to inject an HTTPS-to-cleartext
+    /// redirect, so proxied `https://` traffic must get an `https_only` agent
+    /// too — not the permissive proxied one.
+    ///
+    /// Builds the agent directly rather than through `proxied_agent`, whose
+    /// `OnceLock` would cache this throwaway proxy URL for the rest of the
+    /// process and break `requests_route_through_the_configured_proxy`.
+    #[test]
+    fn proxied_https_traffic_is_also_https_only() {
+        let proxy = ureq::Proxy::new("http://127.0.0.1:1").expect("proxy parses");
+        let proxied = agent_builder(CONNECT_TIMEOUT, READ_TIMEOUT)
+            .https_only(true)
+            .proxy(proxy)
+            .build();
+
+        let err = proxied
+            .get("http://127.0.0.1:1/cleartext")
+            .call()
+            .expect_err("the https-only proxied agent must refuse cleartext");
+        assert_eq!(
+            err.kind(),
+            ureq::ErrorKind::InsecureRequestHttpsOnly,
+            "expected an https_only rejection, got: {err}"
+        );
+    }
+
+    /// The two proxied flavours must live in separate cells, so the permissive
+    /// one cannot displace the HTTPS-only one (or vice versa) for the rest of
+    /// the process.
+    #[test]
+    fn proxied_agent_flavours_use_separate_cells() {
+        assert!(
+            !std::ptr::eq(&raw const PROXIED_AGENT, &raw const PROXIED_HTTPS_AGENT),
+            "https-only and permissive proxied agents must not share a cell"
+        );
+    }
 
     /// A server that accepts a connection and then never replies must not hang
     /// the client. Without a read timeout this test would block forever, which

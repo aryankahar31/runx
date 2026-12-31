@@ -14,14 +14,14 @@
 <meta property="og:site_name" content="runx" />
 <meta property="og:url" content="https://runx-cli.vercel.app/" />
 <meta property="og:title" content="runx — clone any repo, run `runx dev`" />
-<meta property="og:description" content="Portable Node, Python, Go, Bun and Deno runtimes, resolved from the files your project already has. No admin rights. No global installs. No shell hooks." />
+<meta property="og:description" content="Portable Node, Python, Go, Bun, Deno and Java runtimes, resolved from the files your project already has. No admin rights. No global installs. No shell hooks." />
 <meta property="og:image" content="https://runx-cli.vercel.app/og.png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content="runx — clone any repo, run runx dev. Portable runtimes, zero shell hooks." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="runx — clone any repo, run `runx dev`" />
-<meta name="twitter:description" content="Portable runtimes resolved from .nvmrc, package.json engines, pyproject.toml and go.mod. No admin rights, no shell hooks." />
+<meta name="twitter:description" content="Portable runtimes resolved from .nvmrc, package.json engines, pyproject.toml, go.mod and .java-version. No admin rights, no shell hooks." />
 <meta name="twitter:image" content="https://runx-cli.vercel.app/og.png" />
 
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -50,7 +50,7 @@
   "name": "runx",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows",
-  "description": "Universal project launcher with portable runtimes. Detects Node, Python, Go, Bun and Deno versions from your project files and runs commands with an isolated child PATH.",
+  "description": "Universal project launcher with portable runtimes. Detects Node, Python, Go, Bun, Deno and Java versions from your project files and runs commands with an isolated child PATH.",
   "codeRepository": "https://github.com/aryankahar31/runx",
   "downloadUrl": "https://github.com/aryankahar31/runx/releases/latest",
   "license": "https://github.com/aryankahar31/runx/blob/main/LICENSE",
@@ -109,7 +109,7 @@
       <div class="hero-copy reveal">
         <p class="kicker"><span class="dot-live" aria-hidden="true"></span> Rust CLI · MIT · <a class="release-link" href="https://github.com/aryankahar31/runx/releases/latest" target="_blank" rel="noopener"><span data-release-version>latest release</span></a></p>
         <h1 id="hero-title">Clone any repo.<br />Run <code>runx dev</code><span class="h1-dot">.</span></h1>
-        <p class="lede">runx reads the runtime versions your project already declares — <code>.nvmrc</code>, <code>package.json engines</code>, <code>pyproject.toml</code>, <code>go.mod</code> — and runs your command with exactly those portable runtimes.</p>
+        <p class="lede">runx reads the runtime versions your project already declares — <code>.nvmrc</code>, <code>package.json engines</code>, <code>pyproject.toml</code>, <code>go.mod</code>, <code>.java-version</code> — and runs your command with exactly those portable runtimes.</p>
         <p class="wedge">No admin rights. No global installs. No shell hooks.</p>
 
         <div class="hero-ctas">
@@ -122,8 +122,8 @@
         </div>
 
         <ul class="hero-facts">
-          <li><strong>5</strong> runtimes</li>
-          <li><strong>~0.2&nbsp;ms</strong> launcher overhead<sup><a href="#bench" aria-label="Benchmark methodology">*</a></sup></li>
+          <li><strong>6</strong> runtimes</li>
+          <li><strong>~0.25&nbsp;ms</strong> pre-child work (11.0&nbsp;ms warm run)<sup><a href="#bench" aria-label="Benchmark methodology">*</a></sup></li>
           <li><strong>0</strong> shell hooks</li>
           <li><strong>MIT</strong>, no telemetry</li>
         </ul>
@@ -142,6 +142,7 @@
             <button type="button" class="rt-btn" data-rt="go" aria-pressed="false">go</button>
             <button type="button" class="rt-btn" data-rt="bun" aria-pressed="false">bun</button>
             <button type="button" class="rt-btn" data-rt="deno" aria-pressed="false">deno</button>
+            <button type="button" class="rt-btn" data-rt="java" aria-pressed="false">java</button>
           </div>
           <div class="term-body" id="term-body" aria-live="off">
             <pre class="term-output" id="term-output"><span class="ln"><span class="prompt">$</span> runx dev</span>
@@ -153,6 +154,10 @@
           </div>
         </div>
         <p class="term-note">Illustrative output. Run <code>runx dev</code> in your own project for the real thing.</p>
+        <details class="fine-details">
+          <summary>Watch the real v0.7.1 terminal recording (GIF, 425 KB)</summary>
+          <img src="/assets/demo.gif" alt="Real runx v0.7.1 terminal recording: detecting Node 20.11.0 from .nvmrc, verifying SHA-256 checksum, running npm run dev, and reusing the cache with no global Node installed" width="960" height="540" loading="lazy" style="width:100%;height:auto;border-radius:8px;margin-top:8px;" />
+        </details>
       </div>
     </div>
   </section>
@@ -255,6 +260,9 @@ test = "npm test"</code></pre>
               <button class="copy-btn" data-copy="curl -fsSL https://raw.githubusercontent.com/aryankahar31/runx/main/install.sh | sh">Copy</button>
             </div>
             <p class="fine">Installs to <code>~/.runx/bin</code> and offers — once — to add that directory to your shell <code>PATH</code>. No hooks, no shims, no runtime switching.</p>
+            <p class="fine">Or with Homebrew: <code>brew install aryankahar31/tap/runx-launcher</code>.</p>
+            <p class="fine">Or with npm (any OS, Node 18+): <code>npx runx-launcher dev</code> (or <code>npm install -g runx-launcher</code>).</p>
+            <p class="fine">Winget, Scoop, AUR, and Nix packages are pending.</p>
             <details class="fine-details">
               <summary>Fastly blocked? Use the jsDelivr mirror</summary>
               <div class="cmd-line">
@@ -270,6 +278,7 @@ test = "npm test"</code></pre>
               <button class="copy-btn" data-copy="iwr https://raw.githubusercontent.com/aryankahar31/runx/main/install.ps1 | iex">Copy</button>
             </div>
             <p class="fine">Installs to <code>%USERPROFILE%\.runx\bin</code>. Windows x64 is published; ARM64 Windows runs the x64 binary via emulation. <code>Get-FileHash</code> verifies the archive.</p>
+            <p class="fine">Or with npm (Node 18+): <code>npx runx-launcher dev</code>. Winget, Scoop, AUR, and Nix packages are pending.</p>
           </div>
 
           <div role="tabpanel" id="panel-source" aria-labelledby="tab-source" hidden>
@@ -336,6 +345,8 @@ test = "npm test"</code></pre>
           <button type="button" class="file-btn" data-detect="gomod" aria-pressed="false"><code>go.mod</code><span>go directive</span></button>
           <button type="button" class="file-btn" data-detect="bunversion" aria-pressed="false"><code>.bun-version</code><span>1.3.14</span></button>
           <button type="button" class="file-btn" data-detect="dvmrc" aria-pressed="false"><code>.dvmrc</code><span>2.5.0</span></button>
+          <button type="button" class="file-btn" data-detect="javaversion" aria-pressed="false"><code>.java-version</code><span>21.0.5</span></button>
+          <button type="button" class="file-btn" data-detect="sdkmanrc" aria-pressed="false"><code>.sdkmanrc</code><span>java=17.0.13-tem</span></button>
           <button type="button" class="file-btn" data-detect="scripts" aria-pressed="false"><code>package.json</code><span>scripts</span></button>
         </div>
 
@@ -373,6 +384,10 @@ Running `npm run dev`</pre>
           <div>
             <h4>Deno</h4>
             <ol><li><code>.dvmrc</code></li><li><code>.deno-version</code></li></ol>
+          </div>
+          <div>
+            <h4>Java</h4>
+            <ol><li><code>.java-version</code></li><li><code>.sdkmanrc</code> → <code>java=</code></li></ol>
           </div>
           <div>
             <h4>Run commands</h4>
@@ -435,39 +450,39 @@ Running `npm run dev`</pre>
     <div class="wrap">
       <div class="section-head reveal">
         <p class="label">05 — Benchmarks</p>
-        <h2 id="bench-title">No per-prompt tax. Measured, with the script.</h2>
-        <p class="section-sub">Shell-hook managers pay on every prompt render. runx pays once, when you invoke it. These are directional numbers from one machine, not a universal guarantee.</p>
+        <h2 id="bench-title">No shell-startup tax. Measured, with the script.</h2>
+        <p class="section-sub">Shell-hook managers add work to interactive shell startup. runx has no shell hook and pays its pre-child overhead once, when you invoke it. These are directional numbers from one machine, not a universal guarantee.</p>
       </div>
 
       <div class="bench-grid reveal">
         <div class="bench-stat bench-accent">
-          <p class="bench-num">5.9<span>ms</span></p>
+          <p class="bench-num">11.0<span>ms</span></p>
           <p class="bench-label">complete <code>runx &lt;key&gt;</code>, warm cache</p>
         </div>
         <div class="bench-stat">
-          <p class="bench-num">~0.2<span>ms</span></p>
+          <p class="bench-num">~0.25<span>ms</span></p>
           <p class="bench-label">runx pre-child work, once per run</p>
         </div>
         <div class="bench-stat">
-          <p class="bench-num">+15.2<span>ms</span></p>
-          <p class="bench-label">mise activate, on every prompt</p>
+          <p class="bench-num">+19.7<span>ms</span></p>
+          <p class="bench-label">zsh startup with <code>mise activate</code> vs baseline</p>
         </div>
         <div class="bench-stat">
-          <p class="bench-num">0<span>ms</span></p>
-          <p class="bench-label">cost on prompts where you don't run runx</p>
+          <p class="bench-num">0</p>
+          <p class="bench-label">shell hooks installed by runx</p>
         </div>
       </div>
 
       <div class="bench-table-wrap reveal">
         <table class="data-table">
-          <caption>Measured on macOS 26.5.2, Apple silicon (arm64), zsh 5.9, hyperfine 1.20.0, <code>--warmup 3 --runs 20</code>. runx 0.3.1 at measurement time; the benchmark has not been re-run for the current release. Re-measure for your machine.</caption>
+          <caption>Measured on macOS 27.2.1, Apple silicon (arm64), zsh 5.9, hyperfine 1.20.0, <code>--warmup 3 --runs 20</code>. runx 0.7.1 at measurement time. Re-measure for your machine.</caption>
           <thead><tr><th scope="col">Measurement</th><th scope="col">Mean</th><th scope="col">What it captures</th></tr></thead>
           <tbody>
-            <tr><td>zsh startup, no hooks</td><td>23.2 ms</td><td>Baseline prompt with an empty rc</td></tr>
-            <tr><td>zsh startup + <code>mise activate</code></td><td>38.4 ms</td><td>+15.2 ms injected into every prompt</td></tr>
-            <tr class="row-accent"><td><code>runx &lt;key&gt;</code>, warm cache</td><td>5.9 ms</td><td>Total: config, cache lookup, PATH, child start</td></tr>
-            <tr class="row-accent"><td>runx pre-child work</td><td>~0.2 ms</td><td>config 0.07 · cache 0.02 · PATH + spawn 0.14</td></tr>
-            <tr><td><code>--locked</code>, one runtime</td><td>~2.1 s</td><td>Re-extracts and verifies cached contents; same run unlocked took 133 ms</td></tr>
+            <tr><td>zsh startup, no hooks</td><td>29.0 ms</td><td>Interactive zsh startup with an empty rc</td></tr>
+            <tr><td>zsh startup + <code>mise activate</code></td><td>48.7 ms</td><td>+19.7 ms vs no-hook baseline on shell startup (does not measure repeated prompt renders)</td></tr>
+            <tr class="row-accent"><td><code>runx &lt;key&gt;</code>, warm cache</td><td>11.0 ms</td><td>Total: config, cache lookup, PATH, child start</td></tr>
+            <tr class="row-accent"><td>runx pre-child work</td><td>~0.25 ms</td><td>config 0.08 · cache 0.03 · PATH + spawn 0.14</td></tr>
+            <tr><td><code>--locked</code>, one runtime</td><td>1.95 s</td><td>Re-extracts and verifies cached contents; same run unlocked took 17.7 ms</td></tr>
           </tbody>
         </table>
       </div>
@@ -497,7 +512,7 @@ Running `npm run dev`</pre>
             <tr><td>No shell hook required</td><td class="col-runx yes">Yes</td><td>Optional</td><td>No</td><td>No</td><td>Shims</td><td>No</td></tr>
             <tr><td>Multiple runtimes in one project</td><td class="col-runx yes">Yes</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
             <tr><td>Per-platform lockfile digests</td><td class="col-runx yes">Yes</td><td>Experimental</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
-            <tr><td>Runtime families</td><td class="col-runx">5</td><td>Many</td><td>Many (plugins)</td><td>Node only</td><td>Node only</td><td>Python only</td></tr>
+            <tr><td>Runtime families</td><td class="col-runx">6</td><td>Many</td><td>Many (plugins)</td><td>Node only</td><td>Node only</td><td>Python only</td></tr>
             <tr><td>Ambient version switching as you <code>cd</code></td><td class="col-runx no">No — you invoke runx</td><td>Yes (with hook)</td><td>Yes (with hook)</td><td>Yes (with hook)</td><td>Yes (shims)</td><td>Yes (with hook)</td></tr>
             <tr><td>Ecosystem maturity</td><td class="col-runx no">Young, single maintainer</td><td>Mature</td><td>Mature</td><td>Widely used</td><td>Mature</td><td>Mature</td></tr>
           </tbody>
@@ -509,10 +524,10 @@ Running `npm run dev`</pre>
           <h3>Where runx is weaker</h3>
           <ul>
             <li>No ambient switching — you type <code>runx</code>; mise/asdf can switch as you <code>cd</code>.</li>
-            <li>No plugin ecosystem or registry; five runtimes, not hundreds.</li>
+            <li>No plugin ecosystem or registry; six runtimes, not hundreds.</li>
             <li>Ruby, PHP, and .NET are planned, not shipped.</li>
             <li>No monorepo/workspace support or pre/post hooks yet.</li>
-            <li>No Homebrew, Scoop, Winget or Chocolatey packages yet.</li>
+            <li>No Winget, Scoop, AUR, Nix, or Chocolatey packages yet (Winget, Scoop, AUR, and Nix are pending; Homebrew, Cargo, and npm are available).</li>
             <li>Not a package manager: it does not install global CLIs or system libraries.</li>
             <li><code>--locked</code> costs seconds per run by design.</li>
           </ul>
@@ -668,7 +683,7 @@ No background prompt hooks are installed.</code></pre>
         <div class="roadmap-col">
           <p class="mini-label">Shipped</p>
           <ul>
-            <li>Node.js, Python, Bun, Go, Deno</li>
+            <li>Node.js, Python, Bun, Go, Deno, Java (Temurin)</li>
             <li>Zero-config detection from existing files</li>
             <li><code>runx.lock</code> + <code>--locked</code></li>
             <li>Sigstore/cosign signing for runx releases</li>
@@ -680,7 +695,7 @@ No background prompt hooks are installed.</code></pre>
         <div class="roadmap-col">
           <p class="mini-label">Next</p>
           <ul>
-            <li>Java and .NET runtimes</li>
+            <li>.NET runtimes</li>
             <li>Monorepo / workspace support</li>
             <li>Pre/post run hooks</li>
           </ul>
@@ -690,7 +705,7 @@ No background prompt hooks are installed.</code></pre>
           <ul>
             <li>Plugin system and runtime registry</li>
             <li>VS Code extension</li>
-            <li>Homebrew, Scoop, Winget, Chocolatey</li>
+            <li>Winget, Chocolatey</li>
             <li>Stable API</li>
           </ul>
         </div>
