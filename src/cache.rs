@@ -369,22 +369,58 @@ pub fn commit_runtime(
 
     // Replace whatever is at the destination. Windows `rename` refuses an
     // existing directory, so it has to go first either way.
+    //
+    // Deleting it outright leaves the canonical path absent for as long as the
+    // recursive delete of a multi-hundred-megabyte tree takes, and a concurrent
+    // `runx` checking the cache in that window sees no runtime and starts a
+    // redundant download (or, under --offline, fails outright). Renaming the old
+    // tree aside instead makes that window a single O(1) rename rather than a
+    // full recursive delete, and lets the previous install be put back if the
+    // rename below fails.
+    //
+    // shortcut: this narrows the window, it does not remove it — POSIX has no
+    // portable atomic directory swap (`RENAME_EXCHANGE` is Linux-only). Upgrade
+    // to a per-runtime install lock if concurrent reinstalls of the *same*
+    // version ever need to be fully serialised.
+    //
+    // The leftover carries a staging name, so the usual staging cleanup sweeps
+    // it if the delete below does not get to it.
+    let mut displaced = None;
     if final_root.exists() {
-        fs::remove_dir_all(&final_root).with_context(|| {
+        let aside = runtimes_dir(home).join(&spec.tool).join(format!(
+            "{STAGING_PREFIX}replaced-{}-{}-{}",
+            spec.version,
+            process::id(),
+            STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&aside);
+        fs::rename(&final_root, &aside).with_context(|| {
             format!(
                 "Failed to replace the existing runtime at {}",
                 final_root.display()
             )
         })?;
+        displaced = Some(aside);
     }
 
-    fs::rename(staging, &final_root).with_context(|| {
+    let moved = fs::rename(staging, &final_root).with_context(|| {
         format!(
             "Failed to move {} into place at {}",
             staging.display(),
             final_root.display()
         )
-    })?;
+    });
+
+    // Restore the previous install if the rename failed, so a late error does
+    // not leave the user with no runtime at all.
+    if let Some(aside) = displaced {
+        if moved.is_err() {
+            let _ = fs::rename(&aside, &final_root);
+        } else {
+            let _ = fs::remove_dir_all(&aside);
+        }
+    }
+    moved?;
 
     Ok(CachedRuntime {
         root: final_root.clone(),
@@ -1008,6 +1044,91 @@ mod tests {
             verify_integrity(&cached.root, &spec),
             Integrity::Verified,
             "a fresh install must verify against its own receipt"
+        );
+    }
+
+    /// Reinstalling over an existing version must land the new tree at the same
+    /// canonical path, leave the runtime usable afterwards, and not leak the
+    /// displaced tree into the installed-runtime listing.
+    ///
+    /// Note this does *not* assert the absence of a replacement window: the old
+    /// tree is renamed aside rather than recursively deleted, which shortens the
+    /// window to one rename but does not eliminate it (see `commit_runtime`).
+    #[test]
+    fn reinstalling_replaces_the_previous_tree() {
+        let home = tmp();
+        let spec = spec();
+
+        let first = staging_dir(home.path(), &spec).expect("staging");
+        populate(&first, &spec);
+        let original = commit_runtime(home.path(), &first, &spec, None, false).expect("commit");
+        fs::write(original.root.join("generation"), b"1").unwrap();
+
+        let second = staging_dir(home.path(), &spec).expect("staging");
+        populate(&second, &spec);
+        fs::write(second.join("generation"), b"2").unwrap();
+        let replaced = commit_runtime(home.path(), &second, &spec, None, false).expect("recommit");
+
+        assert_eq!(replaced.root, original.root, "canonical path is stable");
+        assert_eq!(
+            fs::read(replaced.root.join("generation")).unwrap(),
+            b"2",
+            "the new tree must win"
+        );
+        assert!(
+            cached_runtime_in(home.path(), &spec)
+                .expect("cache lookup")
+                .is_some(),
+            "the runtime must stay visible across the replacement"
+        );
+        assert!(
+            !list_staging(home.path())
+                .expect("staging list")
+                .iter()
+                .any(|path| path.file_name().and_then(|n| n.to_str())
+                    == replaced.root.file_name().and_then(|n| n.to_str())),
+            "the installed runtime must not be listed as staging"
+        );
+    }
+
+    /// A commit from a staging tree that is missing or incomplete must fail
+    /// *before* touching the existing install, so a broken download never
+    /// destroys a working runtime.
+    ///
+    /// This pins the early-bail ordering (validate, then replace). The separate
+    /// rollback path in `commit_runtime` — restoring the displaced tree when the
+    /// final rename itself fails — is not covered here: forcing a rename failure
+    /// at exactly that point needs a fault-injection hook the crate does not
+    /// have. It was verified manually with a temporary instrumented build.
+    #[test]
+    fn an_invalid_staging_tree_never_destroys_the_existing_install() {
+        let home = tmp();
+        let spec = spec();
+
+        let first = staging_dir(home.path(), &spec).expect("staging");
+        populate(&first, &spec);
+        let original = commit_runtime(home.path(), &first, &spec, None, false).expect("commit");
+        fs::write(original.root.join("generation"), b"1").unwrap();
+
+        // A staging directory that was never populated: no executable, which
+        // is what a truncated or interrupted extraction leaves behind.
+        let empty = staging_dir(home.path(), &spec).expect("staging");
+
+        let result = commit_runtime(home.path(), &empty, &spec, None, false);
+        assert!(
+            result.is_err(),
+            "a staging tree without the expected executable must fail the commit"
+        );
+        assert_eq!(
+            fs::read(original.root.join("generation")).unwrap(),
+            b"1",
+            "the previous install must be restored intact"
+        );
+        assert!(
+            cached_runtime_in(home.path(), &spec)
+                .expect("cache lookup")
+                .is_some(),
+            "the runtime must still be usable after a failed replacement"
         );
     }
 
