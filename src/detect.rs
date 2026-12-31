@@ -773,6 +773,25 @@ mod tests {
     }
 
     #[test]
+    fn pipfile_invalid_full_pin_keeps_its_source_alongside_valid_node() {
+        let dir = tmp();
+        fs::write(dir.path().join(".nvmrc"), "20.11.0").unwrap();
+        fs::write(
+            dir.path().join("Pipfile"),
+            "[requires]\npython_full_version = 'invalid'\npython_version = '3.11'\n",
+        )
+        .unwrap();
+
+        let result = detect_runtimes(dir.path());
+        let runtimes = detected_runtimes_map(&result);
+        assert_eq!(runtimes["node"], "20.11.0");
+        assert!(!runtimes.contains_key("python"));
+        let hints = result.unresolvable();
+        assert_eq!(hints.len(), 1);
+        assert!(hints[0].contains("python `invalid` (from Pipfile (python_full_version))"));
+    }
+
+    #[test]
     fn pipfile_loses_to_pyproject_and_python_version() {
         let dir = tmp();
         fs::write(
