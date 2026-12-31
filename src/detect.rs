@@ -10,8 +10,8 @@
 //! **Python**
 //! 1. `.python-version`
 //! 2. `pyproject.toml` → `[project].requires-python`
-//! 3. `Pipfile` → `[requires].python_version` (a bare minor like `3.11`,
-//!    treated as an X-range resolving to the newest 3.11.x)
+//! 3. `Pipfile` → `[requires].python_full_version` before `python_version`
+//!    (a bare minor like `3.11` resolves to the newest 3.11.x)
 //!
 //! **Bun**
 //! 1. `.bun-version`
@@ -197,7 +197,7 @@ fn detect_python(dir: &Path) -> Option<Detected> {
         return Some(found);
     }
 
-    // Priority 3: Pipfile [requires].python_version
+    // Priority 3: Pipfile [requires]
     detect_python_from_pipfile(dir)
 }
 
@@ -215,14 +215,13 @@ fn detect_python_from_pyproject(dir: &Path) -> Option<Detected> {
 fn detect_python_from_pipfile(dir: &Path) -> Option<Detected> {
     let raw = read_file_to_string_lossy(&dir.join("Pipfile"))?;
     let doc: toml::Value = toml::from_str(&raw).ok()?;
-    // A Pipfile records a bare minor ("3.11"), which the requirement parser
-    // treats as an X-range — the same "newest 3.11.x" behaviour pipenv users
-    // expect from the field.
-    let version = doc
-        .get("requires")
-        .and_then(|requires| requires.get("python_version"))
-        .and_then(|value| value.as_str())?;
+    let requires = doc.get("requires")?;
+    if let Some(full) = requires.get("python_full_version").and_then(|v| v.as_str()) {
+        return Some(record_hint(full, "Pipfile (python_full_version)"));
+    }
 
+    // A bare minor like "3.11" resolves to the newest 3.11.x release.
+    let version = requires.get("python_version")?.as_str()?;
     Some(record_hint(version, "Pipfile (python_version)"))
 }
 
@@ -735,11 +734,50 @@ mod tests {
     }
 
     #[test]
+    fn pipfile_full_version_is_an_exact_pin_and_wins_over_minor() {
+        for minor in ["", "python_version = '3.10'\n"] {
+            let dir = tmp();
+            fs::write(
+                dir.path().join("Pipfile"),
+                format!("[requires]\n{minor}python_full_version = '3.11.9'\n"),
+            )
+            .unwrap();
+
+            let result = detect_runtimes(dir.path());
+            let python = python_of(&result);
+            assert_eq!(python.requirement, "3.11.9");
+            assert_eq!(python.source, "Pipfile (python_full_version)");
+            assert!(!python.is_range);
+        }
+    }
+
+    #[test]
+    fn pipfile_invalid_full_version_is_reported_instead_of_using_minor() {
+        let dir = tmp();
+        fs::write(
+            dir.path().join("Pipfile"),
+            "[requires]\npython_full_version = 'invalid'\npython_version = '3.11'\n",
+        )
+        .unwrap();
+
+        let Some(Detected::Unresolvable {
+            requirement,
+            source,
+            ..
+        }) = detect_runtimes(dir.path()).python
+        else {
+            panic!("expected an unresolvable Python hint");
+        };
+        assert_eq!(requirement, "invalid");
+        assert_eq!(source, "Pipfile (python_full_version)");
+    }
+
+    #[test]
     fn pipfile_loses_to_pyproject_and_python_version() {
         let dir = tmp();
         fs::write(
             dir.path().join("Pipfile"),
-            "[requires]\npython_version = \"3.9\"\n",
+            "[requires]\npython_full_version = \"3.9.8\"\n",
         )
         .unwrap();
         fs::write(
@@ -750,6 +788,16 @@ mod tests {
 
         let result = detect_runtimes(dir.path());
         assert_eq!(python_of(&result).requirement, ">=3.12");
+        assert_eq!(
+            python_of(&result).source,
+            "pyproject.toml (requires-python)"
+        );
+
+        fs::remove_file(dir.path().join("pyproject.toml")).unwrap();
+        fs::write(dir.path().join(".python-version"), "3.12.1").unwrap();
+        let result = detect_runtimes(dir.path());
+        assert_eq!(python_of(&result).requirement, "3.12.1");
+        assert_eq!(python_of(&result).source, ".python-version");
     }
 
     /// A Pipfile without the [requires] section is not a Python hint at all.

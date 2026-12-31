@@ -8,6 +8,11 @@ compare view or commit.
 
 ## Unreleased
 
+### Added
+
+- Python detection now reads `python_full_version` in a Pipfile's `[requires]`
+  section before `python_version`.
+
 ### Fixed
 
 - `runx --locked <key>` now suggests `runx run <key> --locked`, just as
