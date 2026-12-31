@@ -341,7 +341,7 @@ inside `RUNX_HOME` (default `~/.runx`). This lookup needs no runtime download.
 import json
 import subprocess
 
-output = subprocess.check_output(["runx", "--json", "cache", "dir"], text=True)
+output = subprocess.check_output(["runx", "--json", "cache", "dir"], encoding="utf-8")
 print(json.loads(output)["path"])
 ```
 
