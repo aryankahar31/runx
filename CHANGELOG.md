@@ -6,6 +6,96 @@ tags and each tag's GitHub release notes (`gh release view`). Entries marked
 that release has no notes; every line is verifiable against the linked
 compare view or commit.
 
+## v0.7.3 — 2026-12-29
+
+Maintenance release. No new runtimes, commands, or configuration keys; no
+breaking changes to the CLI, `runx.toml`, or `runx.lock` formats.
+
+### Fixed
+
+- **Java now installs on macOS.** Temurin ships macOS builds as `.jdk` bundles,
+  so the executable sits at `Contents/Home/bin/java` once the wrapping
+  directory is stripped, but `bin_dirs` was hardcoded to `bin`. Every macOS
+  `java` install failed with "Downloaded java … but did not find the expected
+  executable". Linux and Windows layouts are unchanged. Verified end-to-end on
+  macOS ARM64 against `OpenJDK26U-jdk_aarch64_mac_hotspot_26.0.2_10.tar.gz`.
+- **The Java release cache now persists.** `java-release-cache.json` is written
+  directly into `RUNX_HOME`, which does not exist on a first run, and
+  `fs::write` does not create parent directories. Every `java` resolve printed
+  "Warning: failed to update Java release cache: No such file or directory" and
+  then re-fetched the Adoptium metadata on the next run.
+- **Reinstalling a runtime no longer blanks its cache entry.** `commit_runtime`
+  deleted the destination tree before renaming the new one into place, leaving
+  the canonical path absent for the whole duration of a recursive delete. A
+  concurrent `runx` checking the cache in that window saw no runtime and
+  started a redundant download, or failed under `--offline`. The old tree is
+  now renamed aside instead, and restored if the final rename fails. The window
+  is narrowed to a single rename, not eliminated: POSIX has no portable atomic
+  directory swap.
+- A `runx.toml` declaring several JavaScript package managers no longer risks
+  panicking in the warning path; an unrecognized manager degrades to a generic
+  description instead of `unreachable!()`.
+
+### Security
+
+- **HTTPS-to-cleartext redirect downgrades are refused.** Every production URL
+  runx builds is a hardcoded `https://` constant, but nothing stopped a server
+  from answering one with a `3xx` to `http://`, and `ureq` follows up to five
+  redirects with `https_only` unset. Checksum and Sigstore verification would
+  still reject tampered bytes, but the cleartext fetch itself should not
+  happen. `https://` traffic now uses an `https_only` agent, enforced by `ureq`
+  per redirect hop; the permissive agent remains only for the in-crate loopback
+  test fixtures. No environment variable can re-enable a downgrade.
+- Updated `serde_json` to 1.0.157, `url` to 2.5.9, `rustix` to 1.1.7, and
+  `pin-project-lite` to 0.2.19, clearing the four advisories and two warnings
+  that had failed every Audit workflow run since #50: RUSTSEC-2026-0650,
+  RUSTSEC-2026-0649, RUSTSEC-2026-0659 (`serde_json`), RUSTSEC-2026-0592
+  (`url`), RUSTSEC-2026-0486 (`rustix`, unsound), and the yanked
+  `pin-project-lite` 0.2.17. All patch-level; no manifest changes and no
+  semver-incompatible bumps.
+- Release binaries are now built with `--locked`, so the published, signed
+  artifacts come from exactly the audited `Cargo.lock`. CI also runs
+  `clippy`, `test`, `build`, and coverage with `--locked`; without it cargo
+  silently updated the lockfile and the committed one was never verified.
+- `ci.yml` declares `permissions: contents: read` instead of inheriting the
+  repository default, matching the other four workflows.
+
+### Added
+
+- A CI job checking the crate against its declared MSRV (`rust-version =
+  "1.88"`). Nothing verified it before, so a stable-only feature could have
+  shipped a manifest that misstated the minimum toolchain to crates.io and
+  `cargo-binstall` consumers.
+- Regression tests for the macOS Java layout, runtime reinstall, Node
+  pre-release filtering, and SUID/SGID stripping on the tar extraction path
+  (the zip path was already covered).
+
+### Changed
+
+- `benchmarks/registry-freshness.sh` authenticates its Bun and Python
+  ground-truth lookups with `GITHUB_TOKEN`, and filters Node's index to stable
+  three-part versions. The workflow had failed every run since #18: the GitHub
+  API returns 403 once a shared runner IP exhausts the 60 requests/hour
+  unauthenticated budget, and Node lists pre-releases (`v27.0.0-alpha.0.5.0`)
+  ahead of stable ones, so the ground truth was compared against a version runx
+  is correct never to resolve to. The workflow also gained least-privilege
+  permissions and a 20-minute timeout.
+
+## v0.7.2 — 2026-11-22
+
+### Fixed
+
+- **`runx init` now quotes TOML keys containing special characters (`:`, `.`,
+  `/`, `@`, spaces, quotes, backslashes, unicode) by serializing `RunxConfig`
+  through `toml`, and re-parses the generated `runx.toml` before completing**
+  ([#73](https://github.com/aryankahar31/runx/issues/73)). Previously,
+  `package.json` scripts such as `test:rules` or `worker:typecheck` were
+  written as bare keys in `[run]`, causing subsequent commands (`runx install`,
+  `runx doctor`, `runx test:rules`) to fail with a TOML parse error (or an
+  unquoted `.` to silently create a nested table). Hand-written `runx.toml`
+  files with unquoted `:` or `.` keys now also include a quoting hint in the
+  parse error.
+
 ## v0.7.1 — 2026-11-18
 
 ### Upgrade notes

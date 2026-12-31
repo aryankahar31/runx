@@ -44,6 +44,20 @@ A generic `package.json` is **not** a Bun indicator: Node projects contain one w
 | 1 | `.go-version` | Plain text (mise/asdf convention) |
 | 2 | `go.mod` → `go` directive | Plain text; the `toolchain` directive is ignored |
 
+> **Go toolchain re-execution.** runx installs and launches exactly the Go
+> version it reports, but Go 1.21+ may then re-execute itself as a *different*
+> toolchain, downloaded into the module cache, when `GOTOOLCHAIN` is set to a
+> specific version. That setting can come from the environment, from
+> `go env -w` (stored in `$GOENV`, e.g.
+> `~/Library/Application Support/go/env` on macOS), or from a `toolchain`
+> directive in `go.mod`. When that happens `go version` prints the re-executed
+> toolchain, not the one runx installed, while `runx which go` still shows
+> runx's binary. This is Go's own behavior and runx does not override it:
+> runx isolates `PATH`, not the rest of your environment. Run
+> `GOTOOLCHAIN=local go version` (or `go env GOTOOLCHAIN`) to confirm which
+> toolchain is in effect, and set `GOTOOLCHAIN=local` if you want runx's pin to
+> be authoritative.
+
 ### Deno
 
 Detected from `.dvmrc` / `.deno-version`, or an explicit entry in `runx.toml`.
@@ -91,7 +105,7 @@ build = "npm run build"
 
 ## Run-command inference
 
-Every script in `package.json` becomes a run key: `npm run <script>` for npm-style projects, `bun run <script>` for Bun-managed ones (see the Bun table above). Non-reserved names such as `dev`, `test`, `build`, and `lint` can be run as `runx <key>`. If a script name matches a built-in command, use `runx run <key>` to disambiguate it. No other commands are guessed: Go, Python and Rust-only projects have no inferable command and get a clear error listing what was detected plus a pointer to `runx init`.
+Every script in `package.json` becomes a run key: `npm run <script>` for npm-style projects, `bun run <script>` for Bun-managed ones (see the Bun table above). Non-reserved names such as `dev`, `test`, `build`, and `lint` can be run as `runx <key>`. If a script name matches a built-in command, use `runx run <key>` to disambiguate it. When `runx init` writes a `runx.toml` from `package.json` scripts (or when you write one by hand), keys containing characters outside `A-Za-z0-9_-` (such as `:`, `.`, `/`, `@`, or spaces) are quoted as TOML basic strings (for example, `"test:rules" = "npm run test:rules"`). No other commands are guessed: Go, Python and Rust-only projects have no inferable command and get a clear error listing what was detected plus a pointer to `runx init`.
 
 An explicit `[run]` table in `runx.toml` always replaces inference entirely (see [Configuration Precedence](#configuration-precedence)).
 
