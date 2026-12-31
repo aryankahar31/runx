@@ -120,6 +120,9 @@ registration. The release
 workflow renders package versions and archive digests; downstream packages
 still need review and publication. See [`LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md).
 
+Install via Homebrew: `brew install aryankahar31/tap/runx-launcher` (installs the
+`runx` binary).
+
 For published releases, the curl and PowerShell installers verify the release
 archive's SHA-256 checksum — see [Security](#security).
 
