@@ -1039,17 +1039,28 @@ fn runx_with_path(
     args: &[&str],
     executable: &Path,
     path_dirs: &[std::path::PathBuf],
+    mut launch: impl FnMut(&mut Command) -> std::io::Result<std::process::Output>,
 ) -> std::process::Output {
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args(args)
         .current_dir(dir)
         .env("RUNX_HOME", home)
         .env(
             "PATH",
             std::env::join_paths(path_dirs).expect("join test PATH"),
-        )
-        .output()
-        .expect("failed to run the copied runx binary")
+        );
+
+    // A concurrent fork can briefly inherit fs::copy's writable descriptor on Linux.
+    let mut output = launch(&mut command);
+    for delay in [5, 10, 20, 40, 80, 160] {
+        if !matches!(&output, Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        output = launch(&mut command);
+    }
+    output.expect("failed to run the copied runx binary")
 }
 
 #[test]
@@ -1523,6 +1534,7 @@ fn doctor_warns_when_multiple_runx_binaries_are_on_path() {
         &["doctor"],
         &current,
         &[current_dir, other_dir],
+        Command::output,
     );
     let stdout = stdout_of(&output);
 
@@ -1555,6 +1567,44 @@ fn doctor_warns_when_multiple_runx_binaries_are_on_path() {
     assert!(stdout.contains("everything looks healthy"), "{stdout}");
 }
 
+// On Linux, a writer inherited by a concurrent child can outlive fs::copy.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_runs_a_copied_binary_after_a_transient_open_writer() {
+    let dir = tmp();
+    let bin_dir = dir.path().join("bin");
+    let executable = copy_runx_binary(&bin_dir);
+    let mut writer = Some(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&executable)
+            .unwrap(),
+    );
+    let mut attempts = 0;
+    let output = runx_with_path(
+        dir.path(),
+        &dir.path().join("home"),
+        &["doctor"],
+        &executable,
+        &[bin_dir],
+        |command| {
+            attempts += 1;
+            let result = command.output();
+            if attempts == 1 {
+                // Release only after this helper's first launch really returned ETXTBSY.
+                assert_eq!(
+                    result.as_ref().unwrap_err().kind(),
+                    std::io::ErrorKind::ExecutableFileBusy
+                );
+                drop(writer.take());
+            }
+            result
+        },
+    );
+    assert!(attempts >= 2, "expected a retry after the busy launch");
+    assert!(output.status.success(), "{}", stderr_of(&output));
+}
+
 #[test]
 fn doctor_does_not_warn_when_only_one_runx_binary_is_on_path() {
     let dir = tmp();
@@ -1562,7 +1612,14 @@ fn doctor_does_not_warn_when_only_one_runx_binary_is_on_path() {
     let bin_dir = dir.path().join("bin");
     let executable = copy_runx_binary(&bin_dir);
 
-    let output = runx_with_path(dir.path(), &home, &["doctor"], &executable, &[bin_dir]);
+    let output = runx_with_path(
+        dir.path(),
+        &home,
+        &["doctor"],
+        &executable,
+        &[bin_dir],
+        Command::output,
+    );
     let stdout = stdout_of(&output);
 
     assert_eq!(
@@ -2216,6 +2273,76 @@ fn locked_node_fixture() -> (
     )
     .unwrap();
     (project, home, root, spec)
+}
+
+#[test]
+fn matching_lock_runs_offline_but_inconsistent_url_fails() {
+    use runx::lock;
+
+    let (project, home, _, _) = locked_node_fixture();
+    let matching = runx_with_home(project.path(), home.path(), &["--offline", "run", "check"]);
+    assert_eq!(matching.status.code(), Some(0), "{}", stderr_of(&matching));
+    assert!(stdout_of(&matching).contains("LOCKED_CHILD_RAN"));
+
+    let mut lockfile = lock::Lockfile::load(project.path()).unwrap().unwrap();
+    lockfile
+        .runtimes
+        .get_mut("node")
+        .unwrap()
+        .artifacts
+        .get_mut(&lock::current_platform())
+        .unwrap()
+        .url = "https://example.invalid/different.tar.gz".into();
+    lockfile.save(project.path()).unwrap();
+
+    let mismatched = runx_with_home(project.path(), home.path(), &["--offline", "run", "check"]);
+    assert_eq!(mismatched.status.code(), Some(1));
+    assert!(stderr_of(&mismatched).contains("different artifact URL"));
+    assert!(!stdout_of(&mismatched).contains("LOCKED_CHILD_RAN"));
+}
+
+#[cfg(unix)]
+#[test]
+fn matching_python_lock_runs_offline_without_release_cache() {
+    use runx::lock;
+
+    let project = tmp();
+    let home = tmp();
+    plant_python(home.path(), "3.12.3", "echo PYTHON_LOCKED");
+    fs::write(
+        config_path(project.path()),
+        "[runtimes]\npython = \"3.12.3\"\n[run]\ncheck = \"python --version\"\n",
+    )
+    .unwrap();
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+        other => panic!("unsupported test host: {other:?}"),
+    };
+    let url = format!(
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20240107/\
+         cpython-3.12.3+20240107-{platform}-install_only.tar.gz"
+    );
+    let mut locked = lock::Lockfile::new();
+    locked.record("python", "3.12.3", "3.12.3", &url, Some(&"a".repeat(64)));
+    locked.save(project.path()).unwrap();
+
+    let output = runx_with_home(project.path(), home.path(), &["--offline", "check"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert!(stdout_of(&output).contains("PYTHON_LOCKED"));
+    assert!(!home.path().join("python-release-cache.json").exists());
+
+    fs::write(
+        config_path(project.path()),
+        "[runtimes]\npython = \"3.11.9\"\n[run]\ncheck = \"python --version\"\n",
+    )
+    .unwrap();
+    let stale = runx_with_home(project.path(), home.path(), &["--offline", "check"]);
+    assert_ne!(stale.status.code(), Some(0));
+    assert!(stderr_of(&stale).contains("using runx.toml"));
+    assert!(!stdout_of(&stale).contains("PYTHON_LOCKED"));
 }
 
 #[test]
