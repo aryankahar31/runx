@@ -1,0 +1,103 @@
+name: Artifact round-trip validation
+
+# Validation only: builds nothing real, publishes nothing, signs nothing.
+# Runs from a pull request so it can execute on a branch without first
+# landing on the default branch (workflow_dispatch requires the latter).
+on:
+  pull_request:
+    paths:
+      - .github/workflows/artifact-roundtrip.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  produce:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: runx-linux-x64.tar.gz
+          - os: macos-latest
+            artifact: runx-macos-arm64.tar.gz
+          - os: windows-latest
+            artifact: runx-windows-x64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Create a stand-in archive and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf 'payload for %s\n' "${{ matrix.artifact }}" > dist/payload.txt
+          tar -czf "dist/${{ matrix.artifact }}" -C dist payload.txt
+          cd dist
+          if command -v sha256sum >/dev/null; then
+            sha256sum "${{ matrix.artifact }}" | tr -d '\r' > "${{ matrix.artifact }}.sha256"
+          else
+            shasum -a 256 "${{ matrix.artifact }}" | tr -d '\r' > "${{ matrix.artifact }}.sha256"
+          fi
+          printf '{"fake":"bundle"}\n' > "${{ matrix.artifact }}.sigstore.json"
+
+      - name: Upload packaged asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
+
+      - name: Upload checksum file
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}.sha256
+          path: dist/${{ matrix.artifact }}.sha256
+          if-no-files-found: error
+
+      - name: Upload signature bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}.sigstore.json
+          path: dist/${{ matrix.artifact }}.sigstore.json
+          if-no-files-found: error
+
+  consume:
+    needs: produce
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packaged assets
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify flattening, integrity and SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "--- tree ---"
+          ls -R dist
+          # merge-multiple must flatten, not nest per-artifact directories
+          if find dist -mindepth 1 -type d | grep -q .; then
+            echo "::error::merge-multiple produced nested directories" >&2
+            find dist -mindepth 1 -type d >&2
+            exit 1
+          fi
+          cd dist
+          cat *.sha256 | tr -d '\r' | sort > SHA256SUMS
+          if grep -q $'\r' SHA256SUMS; then
+            echo "::error::SHA256SUMS contains CRLF" >&2; exit 1
+          fi
+          echo "--- SHA256SUMS ---"; cat SHA256SUMS
+          # archive integrity must survive the upload/download round-trip
+          sha256sum -c SHA256SUMS
+          for f in *.tar.gz *.zip; do
+            [ -e "$f" ] || continue
+            case "$f" in
+              *.tar.gz) tar -tzf "$f" >/dev/null && echo "ok tar: $f" ;;
+              *.zip)    unzip -t "$f" >/dev/null && echo "ok zip: $f" ;;
+            esac
+          done
+          test -s SHA256SUMS
+          echo "round-trip OK"
