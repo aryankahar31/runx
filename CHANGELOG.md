@@ -8,11 +8,18 @@ compare view or commit.
 
 ## Unreleased
 
+### Added
+
+- Python detection now reads `python_full_version` in a Pipfile's `[requires]`
+  section before `python_version`.
+
 ### Fixed
 
 - `runx --locked <key>` now suggests `runx run <key> --locked`, just as
   `runx <key> --locked` already does. Both hints now quote keys containing
   whitespace or quotes, e.g. `runx run "two words" --locked`.
+- `runx which` now checks only the requested tool's installation records when
+  matching a range, avoiding a full size scan of the runtime cache.
 
 ## v0.7.3 — 2026-12-29
 
