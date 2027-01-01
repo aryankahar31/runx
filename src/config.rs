@@ -144,7 +144,8 @@ fn validate_version_format(tool: &str, version: &str) -> Result<()> {
 /// A directory qualifies if it contains a `runx.toml`, or any standard
 /// ecosystem version file (`.nvmrc`, `.node-version`, `.python-version`,
 /// `package.json`, `pyproject.toml`, `go.mod`, `.go-version`, `bun.lock`,
-/// `bun.lockb`, `.bun-version`, `bunfig.toml`, `.dvmrc`, `.deno-version`).
+/// `bun.lockb`, `.bun-version`, `bunfig.toml`, `.dvmrc`, `.deno-version`),
+/// or a project-local `.tool-versions` with a supported runtime entry.
 /// Returns `None` if the filesystem root is reached without a match. This
 /// mirrors how cargo/npm/git locate their config.
 pub fn find_project_dir(start: &Path) -> Option<PathBuf> {
@@ -174,7 +175,7 @@ pub fn find_project_dir(start: &Path) -> Option<PathBuf> {
         ]
         .iter()
         .any(|f| current.join(f).exists());
-        if has_version_file {
+        if has_version_file || detect::detect_tool_versions(current).is_some() {
             return Some(current.to_path_buf());
         }
         current = current.parent()?;

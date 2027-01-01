@@ -17,6 +17,7 @@ If a `runx.toml` *does* exist it is **always used exclusively** — explicit con
 | 1 | `.nvmrc` | Plain text, leading `v` stripped |
 | 2 | `.node-version` | Plain text, leading `v` stripped |
 | 3 | `package.json` → `engines.node` | JSON, range resolved ([runtime resolution](runtime-resolution.md)) |
+| 4 | `.tool-versions` | `nodejs` entry |
 
 ### Python (first match wins)
 
@@ -26,6 +27,7 @@ If a `runx.toml` *does* exist it is **always used exclusively** — explicit con
 | 2 | `pyproject.toml` → `[project].requires-python` | TOML, range resolved |
 | 3 | `Pipfile` → `[requires].python_full_version` | An exact pin such as `3.11.9` takes precedence over `python_version`. An invalid string blocks the minor-version fallback. The CLI shows the invalid pin and its source only if no runtime is usable. |
 | 4 | `Pipfile` → `[requires].python_version` | A bare minor like `3.11` resolves to the newest 3.11.x |
+| 5 | `.tool-versions` | `python` entry |
 
 ### Bun (first match wins)
 
@@ -35,8 +37,9 @@ If a `runx.toml` *does* exist it is **always used exclusively** — explicit con
 | 2 | `package.json` → `engines.bun` | JSON, range resolved |
 | 3 | `package.json` → `packageManager` | `bun@1.1.0` form; the `+sha512.…` digest is ignored |
 | 4 | `bun.lock`, `bun.lockb`, `bunfig.toml` | Authoritative Bun markers with no version — resolves to the newest release |
+| 5 | `.tool-versions` | `bun` entry |
 
-A generic `package.json` is **not** a Bun indicator: Node projects contain one without using Bun. Only the files above mark a project as Bun-managed.
+For script inference, runx chooses `bun run` when it finds a Bun lockfile, `bunfig.toml`, or a `packageManager` value starting with `bun@`. A runtime pin alone leaves the script runner unchanged.
 
 ### Go (first match wins)
 
@@ -44,6 +47,7 @@ A generic `package.json` is **not** a Bun indicator: Node projects contain one w
 |----------|------|-------|
 | 1 | `.go-version` | Plain text (mise/asdf convention) |
 | 2 | `go.mod` → `go` directive | Plain text; the `toolchain` directive is ignored |
+| 3 | `.tool-versions` | `golang` entry |
 
 > **Go toolchain re-execution.** runx installs and launches exactly the Go
 > version it reports, but Go 1.21+ may then re-execute itself as a *different*
@@ -59,9 +63,13 @@ A generic `package.json` is **not** a Bun indicator: Node projects contain one w
 > toolchain is in effect, and set `GOTOOLCHAIN=local` if you want runx's pin to
 > be authoritative.
 
-### Deno
+### Deno (first match wins)
 
-Detected from `.dvmrc` / `.deno-version`, or an explicit entry in `runx.toml`.
+| Priority | File | Notes |
+|----------|------|-------|
+| 1 | `.dvmrc` | Plain text |
+| 2 | `.deno-version` | Plain text |
+| 3 | `.tool-versions` | `deno` entry |
 
 ### Java (first match wins)
 
@@ -69,12 +77,27 @@ Detected from `.dvmrc` / `.deno-version`, or an explicit entry in `runx.toml`.
 |----------|------|-------|
 | 1 | `.java-version` | jenv/SDKMAN convention; Adoptium build suffixes (`21.0.5+11`) and SDKMAN vendor suffixes (`21.0.5-tem`) are stripped |
 | 2 | `.sdkmanrc` → `java=` | Same normalization |
+| 3 | `.tool-versions` | `java` entry |
 
 Java 9+ is supported (Eclipse Temurin archives). Java 8's `1.8.0_432` naming scheme is reported as unresolvable rather than guessed.
+
+### Project-local `.tool-versions`
+
+Runx uses the first version token from the first entry for each supported tool. It skips blank lines, unknown tools, entries without a version, and everything after `#`. Versions go through the same validation as other hints.
+
+```text
+# Project runtimes
+nodejs 20.11.0 18.19.0  # runx picks 20.11.0
+python 3.12
+```
+
+If `.nvmrc` pins Node 22 in this project, runx uses Node 22 and still reads Python 3.12 from `.tool-versions`. A `runx.toml` replaces detection for all runtimes. Runx ignores the global `~/.tool-versions` file.
 
 ### Project-root markers
 
 A detected version file also marks a project root for auto-detection, alongside `runx.toml`: `.nvmrc`, `.node-version`, `.python-version`, `.go-version`, `.bun-version`, `.dvmrc`, `.deno-version`, `.java-version`, `.sdkmanrc`, `package.json`, `pyproject.toml`, `Pipfile`, `go.mod`, `bun.lock`, `bun.lockb` and `bunfig.toml`.
+
+A project-local `.tool-versions` also marks the root when it contains a supported tool with a version.
 
 ## Multiple runtimes per project
 
