@@ -97,6 +97,7 @@ fn resolve_runtime_inner(
     let mut spec = match locked {
         Some((url, _)) if tool == "python" => resolve_locked_python(version, url)?,
         Some((url, _)) if tool == "go" => resolve_locked_go(version, url)?,
+        Some((url, _)) if tool == "java" => resolve_locked_java(version, url)?,
         Some((url, _)) => {
             let spec = (def.spec)(version)?;
             if spec.url != url {
@@ -149,6 +150,52 @@ fn resolve_locked_python(version: &str, url: &str) -> Result<RuntimeSpec> {
         archive_kind: ArchiveKind::TarGz,
         executable: executable_name("python"),
         bin_dirs: python_bin_dirs(),
+    })
+}
+
+fn resolve_locked_java(version: &str, url: &str) -> Result<RuntimeSpec> {
+    let (_, _, archive_kind) = java_platform()?;
+    let platform = java_platform_token()?;
+    let major = version.split('.').next().unwrap_or("");
+    let prefix = format!("https://github.com/adoptium/temurin{major}-binaries/releases/download/");
+    let ext = match archive_kind {
+        ArchiveKind::TarGz => ".tar.gz",
+        ArchiveKind::TarXz => ".tar.xz",
+        ArchiveKind::Zip => ".zip",
+    };
+    let expected_prefix = format!("OpenJDK{major}U-jdk_{platform}_hotspot_{}_", version);
+    let valid = !major.is_empty()
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && url.strip_prefix(&prefix).is_some_and(|path| {
+            let Some((tag, filename)) = path.split_once('/') else {
+                return false;
+            };
+            let filename = filename.replace("%2B", "+").replace("%2b", "+");
+            !tag.is_empty()
+                && tag
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".-_+%".contains(&byte))
+                && filename
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".-_+".contains(&byte))
+                && filename.starts_with(&expected_prefix)
+                && filename.ends_with(ext)
+        });
+    if !valid {
+        return Err(UserError::new(format!(
+            "runx.lock records an unexpected Java artifact URL for {version} on {platform}."
+        ))
+        .into());
+    }
+    Ok(RuntimeSpec {
+        tool: "java".to_string(),
+        version: version.to_string(),
+        url: url.to_string(),
+        checksum_url: String::new(),
+        expected_sha256: None,
+        archive_kind,
+        executable: executable_name("java"),
+        bin_dirs: vec![java_bin_dir()],
     })
 }
 

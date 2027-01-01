@@ -176,8 +176,10 @@ impl Lockfile {
         for (tool, entry) in &lock.runtimes {
             if let Err(reason) = crate::version::validate_concrete(tool, &entry.version) {
                 return Err(UserError::new(format!(
-                    "Invalid version `{}` for `{tool}` in {}: {reason}. Run `runx lock` to regenerate it.",
+                    "Invalid version `{}` for `{tool}` in {}: {reason}.\n\
+                     Hint: restore {} or remove it, then run `runx lock` to regenerate it.",
                     entry.version,
+                    path.display(),
                     path.display()
                 ))
                 .into());

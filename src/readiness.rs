@@ -320,7 +320,13 @@ fn runtime_checks_in(
         .runtimes
         .iter()
         .map(|(tool, requirement)| {
-            runtime_check(home.as_deref(), lockfile.as_ref(), tool, requirement, offline)
+            runtime_check(
+                home.as_deref(),
+                lockfile.as_ref(),
+                tool,
+                requirement,
+                offline,
+            )
         })
         .collect()
 }
@@ -440,7 +446,7 @@ pub fn lockfile_check(project_dir: &Path, config: &config::RunxConfig) -> Check 
             Ok(_) => {}
             Err(lock::Staleness::Missing) => stale.push(format!("{tool} is not pinned")),
             Err(lock::Staleness::RequirementChanged { locked, current }) => stale.push(format!(
-                "{tool} is pinned from `{locked}` but {} asks for `{current}`",
+                "{tool} is pinned from `{locked}` but {} asks for `{current}`; using runx.toml",
                 config::CONFIG_FILE
             )),
             Err(lock::Staleness::PlatformMissing { platform }) => {
@@ -1205,7 +1211,7 @@ mod tests {
     #[test]
     fn offline_uncached_runtime_fails_with_policy_stated() {
         let home = tmp();
-        let check = runtime_check(Some(home.path()), "node", "20.11.0", true);
+        let check = runtime_check(Some(home.path()), None, "node", "20.11.0", true);
 
         assert_eq!(check.status, Status::Fail, "{}", check.detail);
         assert!(check.detail.contains("--offline"), "{}", check.detail);
@@ -1220,7 +1226,7 @@ mod tests {
     #[test]
     fn uncached_runtime_online_is_only_a_warning() {
         let home = tmp();
-        let check = runtime_check(Some(home.path()), "node", "20.11.0", false);
+        let check = runtime_check(Some(home.path()), None, "node", "20.11.0", false);
         assert_eq!(check.status, Status::Warn, "{}", check.detail);
     }
 

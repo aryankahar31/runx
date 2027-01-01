@@ -1077,6 +1077,15 @@ fn run_command(
         let report = readiness::Report::collect(&project_dir, &config, true);
         eprint!("{}", report.render_preflight());
         if let Some(blocker) = report.blockers().first() {
+            if let Ok(Some(lockfile)) = lock::Lockfile::load(&project_dir) {
+                if let Ok(planned) = lock::plan(&config.runtimes, Some(&lockfile), false) {
+                    for entry in &planned {
+                        if let Some(note) = &entry.note {
+                            eprintln!("  ~ {note}");
+                        }
+                    }
+                }
+            }
             // Name the subject as well as the condition: "not installed" alone
             // does not say whether a runtime or a dependency is missing, which
             // is the confusion RX-UX-03 reported.
