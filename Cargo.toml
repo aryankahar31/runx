@@ -63,7 +63,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 tar = "0.4"
 tempfile = "3.10"
-toml = "0.8"
+toml = "1.2"
 ureq = { version = "2.10", features = ["json"] }
 xz2 = "0.1"
 # Bounded below 9.8 because zip >= 9.8.0 requires rustc 1.89, while runx preserves MSRV 1.88.
