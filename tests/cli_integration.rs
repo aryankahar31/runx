@@ -374,7 +374,7 @@ fn no_arguments_prints_help_and_succeeds() {
 #[test]
 fn completions_generate_a_script_for_known_shells() {
     let dir = tmp();
-    for shell in ["bash", "zsh", "fish", "powershell"] {
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
         let output = runx(dir.path(), &["completions", shell]);
         assert_eq!(
             output.status.code(),
