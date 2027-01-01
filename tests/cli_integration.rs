@@ -1040,16 +1040,26 @@ fn runx_with_path(
     executable: &Path,
     path_dirs: &[std::path::PathBuf],
 ) -> std::process::Output {
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args(args)
         .current_dir(dir)
         .env("RUNX_HOME", home)
         .env(
             "PATH",
             std::env::join_paths(path_dirs).expect("join test PATH"),
-        )
-        .output()
-        .expect("failed to run the copied runx binary")
+        );
+
+    // A concurrent fork can briefly inherit fs::copy's writable descriptor on Linux.
+    let mut output = command.output();
+    for delay in [5, 10, 20, 40, 80, 160] {
+        if !matches!(&output, Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        output = command.output();
+    }
+    output.expect("failed to run the copied runx binary")
 }
 
 #[test]
@@ -1513,6 +1523,41 @@ fn doctor_warns_when_multiple_runx_binaries_are_on_path() {
         "missing cleanup advice:\n{stdout}"
     );
     assert!(stdout.contains("everything looks healthy"), "{stdout}");
+}
+
+// On Linux, a writer inherited by a concurrent child can outlive fs::copy.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_runs_a_copied_binary_after_a_transient_open_writer() {
+    let dir = tmp();
+    let bin_dir = dir.path().join("bin");
+    let executable = copy_runx_binary(&bin_dir);
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .open(&executable)
+        .unwrap();
+    // The kernel really refuses exec while this descriptor is open.
+    assert_eq!(
+        Command::new(&executable)
+            .arg("--version")
+            .output()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::ExecutableFileBusy
+    );
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        drop(writer);
+    });
+    let output = runx_with_path(
+        dir.path(),
+        &dir.path().join("home"),
+        &["doctor"],
+        &executable,
+        &[bin_dir],
+    );
+    release.join().unwrap();
+    assert!(output.status.success(), "{}", stderr_of(&output));
 }
 
 #[test]
