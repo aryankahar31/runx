@@ -94,6 +94,14 @@ if grep -R -E '__VERSION__|__SHA256_[[:alnum:]_]*__' "$out"; then
   echo "test-render: a version or archive checksum placeholder remains" >&2
   exit 1
 fi
+if ! command -v node >/dev/null 2>&1; then
+  echo "test-render: Node.js is required to check scoop/runx-launcher.json" >&2
+  exit 1
+fi
+if ! node -e 'JSON.parse(require("fs").readFileSync(0, "utf8"))' < "$out/scoop/runx-launcher.json"; then
+  echo "test-render: invalid JSON in rendered scoop/runx-launcher.json" >&2
+  exit 1
+fi
 if ! grep -F 'PackageVersion: 0.7.1' "$out/winget/aryankahar31.runx-launcher.yaml" >/dev/null; then
   echo "test-render: Winget version manifest was not rendered" >&2
   exit 1
