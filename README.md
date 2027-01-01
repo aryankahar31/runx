@@ -93,7 +93,7 @@ If your workflow needs full IDE tooling, build orchestration, or platform-specif
 
 ## Quick Start
 
-| Channel | v0.7.3 status | Command / destination |
+| Channel | v0.7.4 status | Command / destination |
 | --- | --- | --- |
 | Install script (macOS / Linux) | Available now | `curl -fsSL https://raw.githubusercontent.com/aryankahar31/runx/main/install.sh \| sh` |
 | Install script (Windows) | Available now | `iwr https://raw.githubusercontent.com/aryankahar31/runx/main/install.ps1 \| iex` |
@@ -110,7 +110,7 @@ If your workflow needs full IDE tooling, build orchestration, or platform-specif
 > Behind a network that blocks Fastly (`raw.githubusercontent.com`)? Use the jsDelivr mirror:
 > `curl -fsSL https://cdn.jsdelivr.net/gh/aryankahar31/runx@main/install.sh | sh`
 
-All four official channels are live for v0.7.3: the install scripts and release
+All four official channels are live for v0.7.4: the install scripts and release
 binaries, the [`runx-launcher`](https://crates.io/crates/runx-launcher) crate on
 crates.io, the [`runx-launcher`](https://www.npmjs.com/package/runx-launcher)
 npm wrapper, and Homebrew via
@@ -434,7 +434,7 @@ The official [**Setup Runx**](https://github.com/marketplace/actions/setup-runx)
 - uses: actions/checkout@v4
 - uses: aryankahar31/setup-runx@v1
   with:
-    version: '0.7.3'
+    version: '0.7.4'
     locked: true
 - run: runx test
 ```
