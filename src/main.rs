@@ -579,14 +579,9 @@ fn newest_cached_matching(home: &Path, tool: &str, requirement: Option<&str>) ->
         Some(raw) => version::Req::parse(raw)?,
         None => version::Req::parse("*")?,
     };
-    cache::list_cached(home)
-        .ok()?
-        .into_iter()
-        .filter(|entry| entry.tool == tool && entry.complete)
-        .filter_map(|entry| {
-            let parsed = version::Version::parse(&entry.version)?;
-            req.matches(&parsed).then_some(parsed)
-        })
+    cache::complete_versions(home, tool)
+        .filter_map(|name| version::Version::parse(&name))
+        .filter(|parsed| req.matches(parsed))
         .max()
         .map(|version| version.to_three_parts())
 }

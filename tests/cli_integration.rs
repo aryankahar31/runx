@@ -1182,6 +1182,40 @@ fn which_finds_the_cached_runtime_a_project_uses() {
 }
 
 #[test]
+fn which_selects_the_newest_complete_version_in_range() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    fs::write(config_path(dir.path()), "[runtimes]\nnode = \"20\"\n").unwrap();
+    plant_runtime(&home, "node", "20.9.0", true);
+    plant_runtime(&home, "node", "20.10.0", true);
+    plant_runtime(&home, "node", "20.11.0", false);
+    plant_runtime(&home, "node", ".staging-20.12.0", true);
+    plant_runtime(&home, "node", "21.0.0", true);
+    plant_runtime(&home, "python", "20.13.0", true);
+
+    let lookup = || {
+        let output = runx_with_home(dir.path(), &home, &["--json", "which", "node"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["version"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(lookup(), "20.10.0");
+
+    fs::write(
+        dir.path().join("runx.lock"),
+        "version = 1\n[runtimes.node]\nrequirement = \"20\"\nversion = \"20.9.0\"\n",
+    )
+    .unwrap();
+    assert_eq!(lookup(), "20.9.0");
+
+    // Changing the requirement invalidates the pin.
+    fs::write(config_path(dir.path()), "[runtimes]\nnode = \"19\"\n").unwrap();
+    let miss = runx_with_home(dir.path(), &home, &["which", "node"]);
+    assert_eq!(miss.status.code(), Some(1));
+    assert!(stderr_of(&miss).contains("No cached runtime satisfies node `19`"));
+}
+
+#[test]
 fn which_explains_a_missing_runtime() {
     let dir = tmp();
     let home = dir.path().join("home");
