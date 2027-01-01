@@ -11,7 +11,8 @@ compare view or commit.
 ### Fixed
 
 - `runx --locked <key>` now suggests `runx run <key> --locked`, just as
-  `runx <key> --locked` already does.
+  `runx <key> --locked` already does. Both hints now quote keys containing
+  whitespace or quotes, e.g. `runx run "two words" --locked`.
 
 ## v0.7.3 — 2026-12-29
 
