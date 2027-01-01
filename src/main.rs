@@ -1383,7 +1383,9 @@ fn doctor_command(verify: bool) -> Result<()> {
     }
 
     if !runtimes.exists() {
-        flags::info("  ✓ no cache yet — nothing to diagnose");
+        if !flags::json() {
+            flags::info("  ✓ no cache yet — nothing to diagnose");
+        }
     } else {
         for tool_dir in read_dir_sorted(&runtimes)? {
             let tool = file_name_of(&tool_dir);

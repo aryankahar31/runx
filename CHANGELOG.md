@@ -20,6 +20,8 @@ compare view or commit.
   whitespace or quotes, e.g. `runx run "two words" --locked`.
 - `runx which` now checks only the requested tool's installation records when
   matching a range, avoiding a full size scan of the runtime cache.
+- `runx --json doctor` no longer prints the "no cache yet" status line to
+  stderr when the runtime cache does not exist.
 
 ## v0.7.3 — 2026-12-29
 
