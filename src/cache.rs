@@ -142,11 +142,7 @@ pub fn cached_runtime_in(home: &Path, spec: &RuntimeSpec) -> Result<Option<Cache
 
 /// True when a runtime directory carries a valid completion marker.
 pub fn is_complete(root: &Path) -> bool {
-    let marker = root.join(COMPLETION_MARKER);
-    fs::read_to_string(marker)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<InstallReceipt>(&raw).ok())
-        .is_some()
+    read_receipt(root).is_some()
 }
 
 /// Read the install receipt for a runtime directory, if present and valid.
@@ -535,38 +531,47 @@ pub fn read_last_used(root: &Path) -> Option<u64> {
         .ok()
 }
 
+/// Missing or unreadable cache directories contribute no entries.
+fn entries_in(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+}
+
+/// Version directories shared by cache reporting and runtime selection.
+fn version_dirs(tool_dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    entries_in(tool_dir).filter_map(|entry| {
+        let root = entry.path();
+        let version = entry.file_name().to_string_lossy().into_owned();
+        (!is_staging_name(&version) && root.is_dir()).then_some((version, root))
+    })
+}
+
+/// Complete versions of one tool, without walking installed files for sizes.
+pub fn complete_versions(home: &Path, tool: &str) -> impl Iterator<Item = String> {
+    // Match an actual cache entry so the CLI argument is never used as a path.
+    entries_in(&runtimes_dir(home))
+        .find(|entry| entry.file_name() == tool)
+        .into_iter()
+        .flat_map(|entry| version_dirs(&entry.path()))
+        .filter_map(|(version, root)| is_complete(&root).then_some(version))
+}
+
 /// Every cached runtime under `home`, sorted by tool then version.
 ///
 /// In-progress staging directories are excluded: they are not installed
 /// runtimes, and listing them would imply the user could use them.
 pub fn list_cached(home: &Path) -> Result<Vec<CacheEntry>> {
-    let runtimes = runtimes_dir(home);
     let mut entries = Vec::new();
 
-    let Ok(tools) = fs::read_dir(&runtimes) else {
-        // A cache that was never populated is empty, not an error.
-        return Ok(entries);
-    };
-
-    for tool_dir in tools.flatten() {
+    for tool_dir in entries_in(&runtimes_dir(home)) {
         if !tool_dir.path().is_dir() {
             continue;
         }
         let tool = tool_dir.file_name().to_string_lossy().into_owned();
 
-        let Ok(versions) = fs::read_dir(tool_dir.path()) else {
-            continue;
-        };
-        for version_dir in versions.flatten() {
-            let root = version_dir.path();
-            if !root.is_dir() {
-                continue;
-            }
-            let version = version_dir.file_name().to_string_lossy().into_owned();
-            if is_staging_name(&version) {
-                continue;
-            }
-
+        for (version, root) in version_dirs(&tool_dir.path()) {
             let receipt = read_receipt(&root);
             entries.push(CacheEntry {
                 tool: tool.clone(),
@@ -1300,6 +1305,18 @@ mod tests {
     }
 
     #[test]
+    fn complete_versions_ignores_staging_and_invalid_receipts() {
+        let home = tmp();
+        let spec = spec();
+        let staging = staging_dir(home.path(), &spec).expect("staging");
+        write_receipt(&staging, &spec, None).unwrap();
+        let broken = runtime_root_in(home.path(), "node", "20.12.0");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(COMPLETION_MARKER), "{").unwrap();
+        assert_eq!(complete_versions(home.path(), "node").count(), 0);
+    }
+
+    #[test]
     fn lists_installed_runtimes_sorted() {
         let home = tmp();
         let spec = spec();
@@ -1325,6 +1342,9 @@ mod tests {
         assert!(entries[0].complete);
         assert!(entries[0].size_bytes > 0);
         assert!(entries[0].installed_at_secs.is_some());
+
+        let versions = complete_versions(home.path(), "node").collect::<Vec<_>>();
+        assert_eq!(versions, ["20.11.0"]);
     }
 
     /// Staging directories are mid-install, not usable runtimes.
