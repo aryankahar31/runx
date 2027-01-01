@@ -306,11 +306,22 @@ pub fn dependency_checks(project_dir: &Path) -> Vec<Check> {
 /// `offline` only changes the wording of the fix: a missing runtime is a hard
 /// failure offline, and a download away otherwise.
 pub fn runtime_checks(config: &config::RunxConfig, offline: bool) -> Vec<Check> {
+    runtime_checks_in(None, config, offline)
+}
+
+fn runtime_checks_in(
+    project_dir: Option<&Path>,
+    config: &config::RunxConfig,
+    offline: bool,
+) -> Vec<Check> {
     let home = cache::runx_home().ok();
+    let lockfile = project_dir.and_then(|dir| lock::Lockfile::load(dir).ok().flatten());
     config
         .runtimes
         .iter()
-        .map(|(tool, requirement)| runtime_check(home.as_deref(), tool, requirement, offline))
+        .map(|(tool, requirement)| {
+            runtime_check(home.as_deref(), lockfile.as_ref(), tool, requirement, offline)
+        })
         .collect()
 }
 
@@ -318,7 +329,13 @@ pub fn runtime_checks(config: &config::RunxConfig, offline: bool) -> Vec<Check> 
 /// so every runtime reads as uncached. Passed explicitly rather than read from
 /// the environment so tests can point at a scratch dir without mutating
 /// process-wide state.
-fn runtime_check(home: Option<&Path>, tool: &str, requirement: &str, offline: bool) -> Check {
+fn runtime_check(
+    home: Option<&Path>,
+    lockfile: Option<&lock::Lockfile>,
+    tool: &str,
+    requirement: &str,
+    offline: bool,
+) -> Check {
     let subject = format!("runtime {tool} {requirement}");
 
     // A range cannot be checked against the cache without the release index,
@@ -334,7 +351,18 @@ fn runtime_check(home: Option<&Path>, tool: &str, requirement: &str, offline: bo
         );
     }
 
-    match runtime::resolve_runtime(tool, requirement) {
+    let resolved = lockfile
+        .and_then(|lock| lock.get(tool))
+        .filter(|runtime| runtime.requirement == requirement)
+        .and_then(|runtime| {
+            let artifact = runtime.artifacts.get(&lock::current_platform())?;
+            let digest = artifact.sha256.as_str();
+            Some((runtime.version.as_str(), artifact.url.as_str(), digest))
+        })
+        .map(|(version, url, digest)| runtime::resolve_locked_runtime(tool, version, url, digest))
+        .unwrap_or_else(|| runtime::resolve_runtime(tool, requirement));
+
+    match resolved {
         Ok(spec) => {
             // `cached_runtime_in` also adopts legacy receipt-less installs, so
             // a working older cache does not read as missing.
@@ -453,7 +481,7 @@ impl Report {
     pub fn collect(project_dir: &Path, config: &config::RunxConfig, offline: bool) -> Self {
         let dependencies = dependency_checks(project_dir);
         Self {
-            runtimes: runtime_checks(config, offline),
+            runtimes: runtime_checks_in(Some(project_dir), config, offline),
             no_dependencies: dependencies.is_empty(),
             dependencies,
             lockfile: lockfile_check(project_dir, config),
