@@ -1451,6 +1451,46 @@ fn doctor_json_without_a_cache_keeps_stderr_empty() {
 }
 
 #[test]
+fn doctor_warns_only_for_a_singular_top_level_runtime_table() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let config = dir.path().join("runx.toml");
+    let singular = "[runtime]\nnode = \"20.11.0\"\n[run]\ndev = \"echo OK\"\n";
+    for (raw, expected) in [
+        (singular, true),
+        ("[runtimes]\nnode = \"20.11.0\"\n", false),
+        ("[runtime]\nnode = \"20.11.0\"\n[runtimes]\n", false),
+        ("# [runtime]\n[run]\nruntime = \"echo OK\"\n", false),
+        ("runtime = \"node\"\n[run]\ndev = \"echo OK\"\n", false),
+    ] {
+        fs::write(&config, raw).unwrap();
+        let human = runx_with_home(dir.path(), &home, &["doctor"]);
+        assert_eq!(human.status.code(), Some(0), "{raw}: {}", stderr_of(&human));
+        let advice = "Did you mean [runtimes] instead of [runtime]?";
+        assert_eq!(stdout_of(&human).contains(advice), expected, "{raw}");
+
+        let json = runx_with_home(dir.path(), &home, &["--json", "doctor"]);
+        assert_eq!(json.status.code(), Some(0), "{raw}: {}", stderr_of(&json));
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(report["healthy"], true);
+        let notes = report["notes"].as_array().unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .any(|note| note.as_str().is_some_and(|s| s.contains(advice))),
+            expected,
+            "{raw}"
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), raw);
+    }
+    fs::write(&config, singular).unwrap();
+    let output = runx_with_home(dir.path(), &home, &["dev"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_of(&output).lines().last(), Some("OK"));
+    assert!(!stdout_of(&output).contains("Did you mean [runtimes]"));
+}
+
+#[test]
 fn doctor_healthy_cache_exits_zero() {
     let dir = tmp();
     let home = dir.path().join("home");
@@ -2176,6 +2216,76 @@ fn locked_node_fixture() -> (
     )
     .unwrap();
     (project, home, root, spec)
+}
+
+#[test]
+fn matching_lock_runs_offline_but_inconsistent_url_fails() {
+    use runx::lock;
+
+    let (project, home, _, _) = locked_node_fixture();
+    let matching = runx_with_home(project.path(), home.path(), &["--offline", "run", "check"]);
+    assert_eq!(matching.status.code(), Some(0), "{}", stderr_of(&matching));
+    assert!(stdout_of(&matching).contains("LOCKED_CHILD_RAN"));
+
+    let mut lockfile = lock::Lockfile::load(project.path()).unwrap().unwrap();
+    lockfile
+        .runtimes
+        .get_mut("node")
+        .unwrap()
+        .artifacts
+        .get_mut(&lock::current_platform())
+        .unwrap()
+        .url = "https://example.invalid/different.tar.gz".into();
+    lockfile.save(project.path()).unwrap();
+
+    let mismatched = runx_with_home(project.path(), home.path(), &["--offline", "run", "check"]);
+    assert_eq!(mismatched.status.code(), Some(1));
+    assert!(stderr_of(&mismatched).contains("different artifact URL"));
+    assert!(!stdout_of(&mismatched).contains("LOCKED_CHILD_RAN"));
+}
+
+#[cfg(unix)]
+#[test]
+fn matching_python_lock_runs_offline_without_release_cache() {
+    use runx::lock;
+
+    let project = tmp();
+    let home = tmp();
+    plant_python(home.path(), "3.12.3", "echo PYTHON_LOCKED");
+    fs::write(
+        config_path(project.path()),
+        "[runtimes]\npython = \"3.12.3\"\n[run]\ncheck = \"python --version\"\n",
+    )
+    .unwrap();
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+        other => panic!("unsupported test host: {other:?}"),
+    };
+    let url = format!(
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20240107/\
+         cpython-3.12.3+20240107-{platform}-install_only.tar.gz"
+    );
+    let mut locked = lock::Lockfile::new();
+    locked.record("python", "3.12.3", "3.12.3", &url, Some(&"a".repeat(64)));
+    locked.save(project.path()).unwrap();
+
+    let output = runx_with_home(project.path(), home.path(), &["--offline", "check"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert!(stdout_of(&output).contains("PYTHON_LOCKED"));
+    assert!(!home.path().join("python-release-cache.json").exists());
+
+    fs::write(
+        config_path(project.path()),
+        "[runtimes]\npython = \"3.11.9\"\n[run]\ncheck = \"python --version\"\n",
+    )
+    .unwrap();
+    let stale = runx_with_home(project.path(), home.path(), &["--offline", "check"]);
+    assert_ne!(stale.status.code(), Some(0));
+    assert!(stderr_of(&stale).contains("using runx.toml"));
+    assert!(!stdout_of(&stale).contains("PYTHON_LOCKED"));
 }
 
 #[test]

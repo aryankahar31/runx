@@ -7,6 +7,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    ignore:
+      # zip >= 9.8.0 requires rustc 1.89; preserve runx's declared MSRV of 1.88.
+      - dependency-name: "zip"
+        versions: [">= 9.8.0"]
     groups:
       cargo-minor-patch:
         patterns:
