@@ -12,7 +12,7 @@ restores the runtime cache, and can enforce `runx.lock`.
 
 - uses: aryankahar31/setup-runx@v1
   with:
-    version: '0.7.3' # or "latest" (default)
+    version: '0.7.4' # or "latest" (default)
     locked: true     # sets RUNX_LOCKED=1
     cache: true      # caches ~/.runx/runtimes
 
