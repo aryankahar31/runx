@@ -11,6 +11,7 @@ Run projects with reproducible, isolated runtimes — no global installations, n
 [![License](https://img.shields.io/github/license/aryankahar31/runx?cacheSeconds=60)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/aryankahar31/runx)
+[![GitHub Marketplace: Setup Runx](https://img.shields.io/badge/Marketplace-Setup%20Runx-blue?logo=github-actions)](https://github.com/marketplace/actions/setup-runx)
 
 **🌐 [runx-cli.vercel.app](https://runx-cli.vercel.app/)**
 
@@ -427,19 +428,18 @@ libraries).
 
 ## CI and containers
 
-The composite `setup-runx` action is available from this repository. Consumer
-workflow verification remains pending. It installs a SHA-256-verified release
-binary, caches `~/.runx/runtimes`, and can enforce the lockfile:
+The official [**Setup Runx**](https://github.com/marketplace/actions/setup-runx) GitHub Action ([`aryankahar31/setup-runx`](https://github.com/aryankahar31/setup-runx), `v1.0.0`) is published on the GitHub Marketplace and verified across Linux, macOS, and Windows. It downloads immutable release binaries with SHA-256 verification, caches `~/.runx/runtimes`, and can enforce `runx.lock`:
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: aryankahar31/runx/setup-runx@main
+- uses: aryankahar31/setup-runx@v1
   with:
+    version: '0.7.3'
     locked: true
 - run: runx test
 ```
 
-See [`setup-runx/`](setup-runx/) for inputs and a full example workflow. For
+For reproducible example workflows across Node.js, Python, Go, Java, Rust, monorepos, and non-interactive shells, see [`aryankahar31/runx-examples`](https://github.com/aryankahar31/runx-examples). Existing workflows referencing `aryankahar31/runx/setup-runx@main` remain supported for backward compatibility (see [`setup-runx/`](setup-runx/)). For
 containers, [`docs/docker.md`](docs/docker.md) covers building the included
 `Dockerfile` recipe and keeping the runtime cache across runs. The image is not
 built in CI or published by this repository.
