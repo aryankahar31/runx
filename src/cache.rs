@@ -142,11 +142,7 @@ pub fn cached_runtime_in(home: &Path, spec: &RuntimeSpec) -> Result<Option<Cache
 
 /// True when a runtime directory carries a valid completion marker.
 pub fn is_complete(root: &Path) -> bool {
-    let marker = root.join(COMPLETION_MARKER);
-    fs::read_to_string(marker)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<InstallReceipt>(&raw).ok())
-        .is_some()
+    read_receipt(root).is_some()
 }
 
 /// Read the install receipt for a runtime directory, if present and valid.
@@ -177,12 +173,28 @@ pub fn verify_locked_artifact(root: &Path, spec: &RuntimeSpec) -> Result<()> {
     );
     for name in [COMPLETION_MARKER, CACHED_ARCHIVE] {
         let path = root.join(name);
+        // A runtime installed before archive retention has no `.runx-archive`,
+        // so `--locked` cannot re-verify its bytes. That is a cache-shape
+        // problem with a one-command fix, not corruption: say which runtime,
+        // why --locked needs the file, and give the exact command. The raw
+        // io::Error is deliberately dropped — "No such file or directory
+        // (os error 2)" restates the message and reads like a crash.
+        let present = fs::symlink_metadata(&path).map(|meta| meta.is_file());
         ensure!(
-            fs::symlink_metadata(&path)
-                .with_context(|| format!("Cannot verify locked artifact: missing or unreadable {}. Remove this cache entry and reinstall.", path.display()))?
-                .is_file(),
-            "Locked cache metadata/archive must be a regular file: {}",
-            path.display()
+            matches!(present, Ok(true)),
+            "{tool} {version} cannot be verified against runx.lock: {name} is missing \
+             from {root}.\n\
+             This runtime was installed before runx retained release archives, so the \
+             original bytes are not on disk to re-check. It still works for ordinary runs; \
+             only --locked needs the archive.\n\
+             Fix: delete the directory and re-run to reinstall it with an archive:\n\
+             \x20 rm -rf {root}\n\
+             \x20 runx run <key>          # reinstalls, then `--locked` works again\n\
+             Or drop --locked for this run. runx will not remove a cached runtime for you.",
+            tool = spec.tool,
+            version = spec.version,
+            name = name,
+            root = root.display(),
         );
     }
     let receipt: InstallReceipt =
@@ -208,7 +220,7 @@ pub fn verify_locked_artifact(root: &Path, spec: &RuntimeSpec) -> Result<()> {
     // ponytail: re-extract on each locked run; a trusted tree digest in the
     // lockfile could avoid this cost, but an editable cache receipt cannot.
     let reference = tempfile::tempdir().context("Cannot create locked verification directory")?;
-    crate::extractor::extract_archive(&archive, reference.path(), spec.archive_kind)?;
+    crate::extractor::extract_archive_quietly(&archive, reference.path(), spec.archive_kind)?;
     normalize_runtime(reference.path(), spec)?;
     let mut directories = vec![PathBuf::new()];
     while let Some(relative) = directories.pop() {
@@ -353,22 +365,58 @@ pub fn commit_runtime(
 
     // Replace whatever is at the destination. Windows `rename` refuses an
     // existing directory, so it has to go first either way.
+    //
+    // Deleting it outright leaves the canonical path absent for as long as the
+    // recursive delete of a multi-hundred-megabyte tree takes, and a concurrent
+    // `runx` checking the cache in that window sees no runtime and starts a
+    // redundant download (or, under --offline, fails outright). Renaming the old
+    // tree aside instead makes that window a single O(1) rename rather than a
+    // full recursive delete, and lets the previous install be put back if the
+    // rename below fails.
+    //
+    // shortcut: this narrows the window, it does not remove it — POSIX has no
+    // portable atomic directory swap (`RENAME_EXCHANGE` is Linux-only). Upgrade
+    // to a per-runtime install lock if concurrent reinstalls of the *same*
+    // version ever need to be fully serialised.
+    //
+    // The leftover carries a staging name, so the usual staging cleanup sweeps
+    // it if the delete below does not get to it.
+    let mut displaced = None;
     if final_root.exists() {
-        fs::remove_dir_all(&final_root).with_context(|| {
+        let aside = runtimes_dir(home).join(&spec.tool).join(format!(
+            "{STAGING_PREFIX}replaced-{}-{}-{}",
+            spec.version,
+            process::id(),
+            STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&aside);
+        fs::rename(&final_root, &aside).with_context(|| {
             format!(
                 "Failed to replace the existing runtime at {}",
                 final_root.display()
             )
         })?;
+        displaced = Some(aside);
     }
 
-    fs::rename(staging, &final_root).with_context(|| {
+    let moved = fs::rename(staging, &final_root).with_context(|| {
         format!(
             "Failed to move {} into place at {}",
             staging.display(),
             final_root.display()
         )
-    })?;
+    });
+
+    // Restore the previous install if the rename failed, so a late error does
+    // not leave the user with no runtime at all.
+    if let Some(aside) = displaced {
+        if moved.is_err() {
+            let _ = fs::rename(&aside, &final_root);
+        } else {
+            let _ = fs::remove_dir_all(&aside);
+        }
+    }
+    moved?;
 
     Ok(CachedRuntime {
         root: final_root.clone(),
@@ -483,38 +531,47 @@ pub fn read_last_used(root: &Path) -> Option<u64> {
         .ok()
 }
 
+/// Missing or unreadable cache directories contribute no entries.
+fn entries_in(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+}
+
+/// Version directories shared by cache reporting and runtime selection.
+fn version_dirs(tool_dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    entries_in(tool_dir).filter_map(|entry| {
+        let root = entry.path();
+        let version = entry.file_name().to_string_lossy().into_owned();
+        (!is_staging_name(&version) && root.is_dir()).then_some((version, root))
+    })
+}
+
+/// Complete versions of one tool, without walking installed files for sizes.
+pub fn complete_versions(home: &Path, tool: &str) -> impl Iterator<Item = String> {
+    // Match an actual cache entry so the CLI argument is never used as a path.
+    entries_in(&runtimes_dir(home))
+        .find(|entry| entry.file_name() == tool)
+        .into_iter()
+        .flat_map(|entry| version_dirs(&entry.path()))
+        .filter_map(|(version, root)| is_complete(&root).then_some(version))
+}
+
 /// Every cached runtime under `home`, sorted by tool then version.
 ///
 /// In-progress staging directories are excluded: they are not installed
 /// runtimes, and listing them would imply the user could use them.
 pub fn list_cached(home: &Path) -> Result<Vec<CacheEntry>> {
-    let runtimes = runtimes_dir(home);
     let mut entries = Vec::new();
 
-    let Ok(tools) = fs::read_dir(&runtimes) else {
-        // A cache that was never populated is empty, not an error.
-        return Ok(entries);
-    };
-
-    for tool_dir in tools.flatten() {
+    for tool_dir in entries_in(&runtimes_dir(home)) {
         if !tool_dir.path().is_dir() {
             continue;
         }
         let tool = tool_dir.file_name().to_string_lossy().into_owned();
 
-        let Ok(versions) = fs::read_dir(tool_dir.path()) else {
-            continue;
-        };
-        for version_dir in versions.flatten() {
-            let root = version_dir.path();
-            if !root.is_dir() {
-                continue;
-            }
-            let version = version_dir.file_name().to_string_lossy().into_owned();
-            if is_staging_name(&version) {
-                continue;
-            }
-
+        for (version, root) in version_dirs(&tool_dir.path()) {
             let receipt = read_receipt(&root);
             entries.push(CacheEntry {
                 tool: tool.clone(),
@@ -995,6 +1052,91 @@ mod tests {
         );
     }
 
+    /// Reinstalling over an existing version must land the new tree at the same
+    /// canonical path, leave the runtime usable afterwards, and not leak the
+    /// displaced tree into the installed-runtime listing.
+    ///
+    /// Note this does *not* assert the absence of a replacement window: the old
+    /// tree is renamed aside rather than recursively deleted, which shortens the
+    /// window to one rename but does not eliminate it (see `commit_runtime`).
+    #[test]
+    fn reinstalling_replaces_the_previous_tree() {
+        let home = tmp();
+        let spec = spec();
+
+        let first = staging_dir(home.path(), &spec).expect("staging");
+        populate(&first, &spec);
+        let original = commit_runtime(home.path(), &first, &spec, None, false).expect("commit");
+        fs::write(original.root.join("generation"), b"1").unwrap();
+
+        let second = staging_dir(home.path(), &spec).expect("staging");
+        populate(&second, &spec);
+        fs::write(second.join("generation"), b"2").unwrap();
+        let replaced = commit_runtime(home.path(), &second, &spec, None, false).expect("recommit");
+
+        assert_eq!(replaced.root, original.root, "canonical path is stable");
+        assert_eq!(
+            fs::read(replaced.root.join("generation")).unwrap(),
+            b"2",
+            "the new tree must win"
+        );
+        assert!(
+            cached_runtime_in(home.path(), &spec)
+                .expect("cache lookup")
+                .is_some(),
+            "the runtime must stay visible across the replacement"
+        );
+        assert!(
+            !list_staging(home.path())
+                .expect("staging list")
+                .iter()
+                .any(|path| path.file_name().and_then(|n| n.to_str())
+                    == replaced.root.file_name().and_then(|n| n.to_str())),
+            "the installed runtime must not be listed as staging"
+        );
+    }
+
+    /// A commit from a staging tree that is missing or incomplete must fail
+    /// *before* touching the existing install, so a broken download never
+    /// destroys a working runtime.
+    ///
+    /// This pins the early-bail ordering (validate, then replace). The separate
+    /// rollback path in `commit_runtime` — restoring the displaced tree when the
+    /// final rename itself fails — is not covered here: forcing a rename failure
+    /// at exactly that point needs a fault-injection hook the crate does not
+    /// have. It was verified manually with a temporary instrumented build.
+    #[test]
+    fn an_invalid_staging_tree_never_destroys_the_existing_install() {
+        let home = tmp();
+        let spec = spec();
+
+        let first = staging_dir(home.path(), &spec).expect("staging");
+        populate(&first, &spec);
+        let original = commit_runtime(home.path(), &first, &spec, None, false).expect("commit");
+        fs::write(original.root.join("generation"), b"1").unwrap();
+
+        // A staging directory that was never populated: no executable, which
+        // is what a truncated or interrupted extraction leaves behind.
+        let empty = staging_dir(home.path(), &spec).expect("staging");
+
+        let result = commit_runtime(home.path(), &empty, &spec, None, false);
+        assert!(
+            result.is_err(),
+            "a staging tree without the expected executable must fail the commit"
+        );
+        assert_eq!(
+            fs::read(original.root.join("generation")).unwrap(),
+            b"1",
+            "the previous install must be restored intact"
+        );
+        assert!(
+            cached_runtime_in(home.path(), &spec)
+                .expect("cache lookup")
+                .is_some(),
+            "the runtime must still be usable after a failed replacement"
+        );
+    }
+
     /// The whole point of `doctor --verify`: bytes replaced after install
     /// must be detectable.
     #[test]
@@ -1163,6 +1305,18 @@ mod tests {
     }
 
     #[test]
+    fn complete_versions_ignores_staging_and_invalid_receipts() {
+        let home = tmp();
+        let spec = spec();
+        let staging = staging_dir(home.path(), &spec).expect("staging");
+        write_receipt(&staging, &spec, None).unwrap();
+        let broken = runtime_root_in(home.path(), "node", "20.12.0");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(COMPLETION_MARKER), "{").unwrap();
+        assert_eq!(complete_versions(home.path(), "node").count(), 0);
+    }
+
+    #[test]
     fn lists_installed_runtimes_sorted() {
         let home = tmp();
         let spec = spec();
@@ -1188,6 +1342,9 @@ mod tests {
         assert!(entries[0].complete);
         assert!(entries[0].size_bytes > 0);
         assert!(entries[0].installed_at_secs.is_some());
+
+        let versions = complete_versions(home.path(), "node").collect::<Vec<_>>();
+        assert_eq!(versions, ["20.11.0"]);
     }
 
     /// Staging directories are mid-install, not usable runtimes.

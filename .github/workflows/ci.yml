@@ -8,6 +8,14 @@ on:
     branches:
       - main
 
+env:
+  CARGO_TERM_COLOR: always
+
+# Read-only: CI builds and tests, it never writes to the repository. The other
+# workflows already declare this; ci.yml was inheriting the repository default.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (${{ matrix.os }})
@@ -32,14 +40,18 @@ jobs:
 
       # Clippy was previously not run in CI, so warnings accumulated silently.
       # `-D warnings` makes any new lint a build failure.
+      #
+      # `--locked` on every cargo invocation: without it cargo silently updates
+      # Cargo.lock in CI, so the committed lockfile is never actually verified
+      # and the audited dependency set is not what CI builds.
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Smoke test runx on Unix
         if: runner.os != 'Windows'
@@ -90,3 +102,65 @@ jobs:
           finally {
               Pop-Location
           }
+
+  # Cargo.toml declares `rust-version = "1.88"`, which crates.io and
+  # cargo-binstall consumers rely on, but nothing verified it: the test matrix
+  # runs stable only, so a stable-only feature would ship a manifest that lies
+  # about its minimum toolchain. Check (not test) is enough — dev-dependencies
+  # are not part of the published MSRV contract.
+  msrv:
+    name: MSRV (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.88
+        uses: dtolnay/rust-toolchain@1.88
+
+      - name: Check against the declared MSRV
+        run: cargo check --all-features --locked
+
+  packaging:
+    name: Packaging templates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate packaging templates
+        run: packaging/validate.sh
+
+      - name: Test the npm wrapper
+        run: cd packaging/npm && npm test
+
+  # Line/region coverage on Linux only: the unit+integration suite is
+  # platform-independent for coverage purposes, and Windows/macOS already run
+  # the full test job above. The threshold is set from the measured baseline
+  # (~89.5% lines at the time this job was added) with headroom so routine
+  # platform-specific branches cannot flap the gate.
+  coverage:
+    name: Coverage (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Generate coverage report
+        run: cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines=85
+
+      - name: Upload lcov artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: warn

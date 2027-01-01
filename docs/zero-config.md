@@ -24,7 +24,8 @@ If a `runx.toml` *does* exist it is **always used exclusively** — explicit con
 |----------|------|-------|
 | 1 | `.python-version` | Plain text, leading `v` stripped |
 | 2 | `pyproject.toml` → `[project].requires-python` | TOML, range resolved |
-| 3 | `Pipfile` → `[requires].python_version` | TOML; a bare minor like `3.11` is an X-range resolving to the newest 3.11.x |
+| 3 | `Pipfile` → `[requires].python_full_version` | An exact pin such as `3.11.9` takes precedence over `python_version`. An invalid string blocks the minor-version fallback. The CLI shows the invalid pin and its source only if no runtime is usable. |
+| 4 | `Pipfile` → `[requires].python_version` | A bare minor like `3.11` resolves to the newest 3.11.x |
 
 ### Bun (first match wins)
 
@@ -44,13 +45,36 @@ A generic `package.json` is **not** a Bun indicator: Node projects contain one w
 | 1 | `.go-version` | Plain text (mise/asdf convention) |
 | 2 | `go.mod` → `go` directive | Plain text; the `toolchain` directive is ignored |
 
+> **Go toolchain re-execution.** runx installs and launches exactly the Go
+> version it reports, but Go 1.21+ may then re-execute itself as a *different*
+> toolchain, downloaded into the module cache, when `GOTOOLCHAIN` is set to a
+> specific version. That setting can come from the environment, from
+> `go env -w` (stored in `$GOENV`, e.g.
+> `~/Library/Application Support/go/env` on macOS), or from a `toolchain`
+> directive in `go.mod`. When that happens `go version` prints the re-executed
+> toolchain, not the one runx installed, while `runx which go` still shows
+> runx's binary. This is Go's own behavior and runx does not override it:
+> runx isolates `PATH`, not the rest of your environment. Run
+> `GOTOOLCHAIN=local go version` (or `go env GOTOOLCHAIN`) to confirm which
+> toolchain is in effect, and set `GOTOOLCHAIN=local` if you want runx's pin to
+> be authoritative.
+
 ### Deno
 
 Detected from `.dvmrc` / `.deno-version`, or an explicit entry in `runx.toml`.
 
+### Java (first match wins)
+
+| Priority | File | Notes |
+|----------|------|-------|
+| 1 | `.java-version` | jenv/SDKMAN convention; Adoptium build suffixes (`21.0.5+11`) and SDKMAN vendor suffixes (`21.0.5-tem`) are stripped |
+| 2 | `.sdkmanrc` → `java=` | Same normalization |
+
+Java 9+ is supported (Eclipse Temurin archives). Java 8's `1.8.0_432` naming scheme is reported as unresolvable rather than guessed.
+
 ### Project-root markers
 
-A detected version file also marks a project root for auto-detection, alongside `runx.toml`: `.nvmrc`, `.node-version`, `.python-version`, `.go-version`, `.bun-version`, `.dvmrc`, `.deno-version`, `package.json`, `pyproject.toml`, `Pipfile`, `go.mod`, `bun.lock`, `bun.lockb` and `bunfig.toml`.
+A detected version file also marks a project root for auto-detection, alongside `runx.toml`: `.nvmrc`, `.node-version`, `.python-version`, `.go-version`, `.bun-version`, `.dvmrc`, `.deno-version`, `.java-version`, `.sdkmanrc`, `package.json`, `pyproject.toml`, `Pipfile`, `go.mod`, `bun.lock`, `bun.lockb` and `bunfig.toml`.
 
 ## Multiple runtimes per project
 
@@ -82,7 +106,7 @@ build = "npm run build"
 
 ## Run-command inference
 
-Every script in `package.json` becomes a run command keyed by its script name: `npm run <script>` for npm-style projects, `bun run <script>` for Bun-managed ones (see the Bun table above). That means `runx dev`, but also `runx test`, `runx build`, `runx lint` — whatever your package.json declares — work without any runx.toml. No other commands are guessed: Go, Python and Rust-only projects have no inferable command and get a clear error listing what was detected plus a pointer to `runx init`.
+Every script in `package.json` becomes a run key: `npm run <script>` for npm-style projects, `bun run <script>` for Bun-managed ones (see the Bun table above). Non-reserved names such as `dev`, `test`, `build`, and `lint` can be run as `runx <key>`. If a script name matches a built-in command, use `runx run <key>` to disambiguate it. When `runx init` writes a `runx.toml` from `package.json` scripts (or when you write one by hand), keys containing characters outside `A-Za-z0-9_-` (such as `:`, `.`, `/`, `@`, or spaces) are quoted as TOML basic strings (for example, `"test:rules" = "npm run test:rules"`). No other commands are guessed: Go, Python and Rust-only projects have no inferable command and get a clear error listing what was detected plus a pointer to `runx init`.
 
 An explicit `[run]` table in `runx.toml` always replaces inference entirely (see [Configuration Precedence](#configuration-precedence)).
 

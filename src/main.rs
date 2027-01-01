@@ -1,5 +1,6 @@
 // The library crate (lib.rs) owns all modules.  The binary just imports them.
 use runx::cache;
+use runx::cli_cache;
 use runx::config;
 use runx::dep;
 use runx::detect;
@@ -9,6 +10,7 @@ use runx::executor;
 use runx::extractor;
 use runx::flags;
 use runx::lock;
+use runx::readiness;
 use runx::registry;
 use runx::runtime;
 use runx::self_update;
@@ -30,6 +32,14 @@ use std::{
 /// via the explicit `runx run <key>` form, and [`warn_about_shadowed_keys`]
 /// points that out rather than leaving the user to guess why `runx cache`
 /// stopped running their script.
+/// runx's global flags, which clap cannot see after an external subcommand key.
+///
+/// `runx dev --install` reaches [`dispatch_external`] as junk, where the
+/// generic "pass it after `--`" hint would send a runx flag to the child.
+/// `--locked` is deliberately absent: it belongs to `run`, not the top level,
+/// so it needs the `runx run <key> --locked` form instead.
+const GLOBAL_FLAGS: &[&str] = &["--install", "--offline", "--json", "--quiet", "--frozen"];
+
 const RESERVED_COMMANDS: &[&str] = &[
     "init",
     "run",
@@ -39,6 +49,10 @@ const RESERVED_COMMANDS: &[&str] = &[
     "completions",
     "self",
     "install",
+    "list",
+    "which",
+    "upgrade",
+    "exec",
 ];
 
 #[derive(Debug, Parser)]
@@ -76,6 +90,12 @@ struct Cli {
     #[arg(long, global = true)]
     install: bool,
 
+    /// Require `runx.lock` and refuse network operations (equivalent to
+    /// `--locked --offline`). Fails clearly when the lockfile is missing or
+    /// does not pin the current requirement.
+    #[arg(long, global = true)]
+    frozen: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -104,13 +124,20 @@ enum Command {
     /// Write runx.lock, pinning the exact runtimes this project resolves to.
     Lock,
 
-    /// Inspect and maintain the runtime cache.
+    /// Inspect and maintain the runtime cache: list, size, prune, clean.
+    ///
+    /// RX-UX-05: the four actions were only visible from `runx cache --help`,
+    /// so naming them here makes them discoverable from the top level.
     Cache {
         #[command(subcommand)]
         action: CacheAction,
     },
 
-    /// Diagnose problems with the cache and PATH.
+    /// Diagnose the cache, PATH, and project readiness.
+    ///
+    /// Checks the runtime cache (completeness, and with --verify the recorded
+    /// digests), stale shims on PATH, and - when run inside a project - its
+    /// runtimes, dependencies and lockfile, with a reason for every result.
     Doctor {
         /// Also verify each runtime's executable against the digest recorded
         /// at install time. Slower (hashes every entry-point binary) but
@@ -129,6 +156,27 @@ enum Command {
     /// Install project dependencies (e.g. `npm ci`) using the runx-managed
     /// runtime. Does not start any command.
     Install,
+
+    /// List cached runtimes (alias for `runx cache list`).
+    List,
+
+    /// Print the executable runx would use for a runtime in this project.
+    Which {
+        /// Runtime id, e.g. `node`, `python`, `java`.
+        tool: String,
+    },
+
+    /// Run a program with this project's runtimes on PATH.
+    ///
+    /// Unlike `run`, the program does not have to be declared in `[run]`.
+    Exec {
+        /// The program and arguments, after `--`.
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+
+    /// Update runx itself (alias for `runx self update`).
+    Upgrade,
 
     /// Manage runx itself.
     Self_ {
@@ -169,16 +217,73 @@ enum CacheAction {
         #[arg(long, default_value_t = 30)]
         older_than: u64,
 
+        /// List what would be removed without deleting anything.
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
+
         /// Actually delete. Without this, the runtimes that would be removed
         /// are only listed.
         #[arg(long)]
         yes: bool,
     },
+
+    /// Print the cache directory.
+    Dir,
+}
+
+fn locked_hint(key: &str) -> String {
+    let mut hint = String::from("`--locked` needs the explicit form: `runx run ");
+    if key.contains(char::is_whitespace) || key.contains(['\'', '"']) {
+        hint.push('"');
+        for ch in key.chars() {
+            // These characters still have special meaning inside shell double quotes.
+            if matches!(ch, '"' | '\\' | '$' | '`') {
+                hint.push('\\');
+            }
+            hint.push(ch);
+        }
+        hint.push('"');
+    } else {
+        hint.push_str(key);
+    }
+    hint.push_str(" --locked`");
+    hint
+}
+
+// Clap rejects a leading --locked before dispatch_external can see the key.
+fn misplaced_locked_key() -> Option<String> {
+    let mut args = env::args_os()
+        .skip(1)
+        .filter(|arg| !arg.to_str().is_some_and(|s| GLOBAL_FLAGS.contains(&s)));
+    if args.next()? != "--locked" {
+        return None;
+    }
+    let key = args.next()?.into_string().ok()?;
+    if key.is_empty()
+        || key.starts_with('-')
+        || key == "help"
+        || RESERVED_COMMANDS.contains(&key.as_str())
+    {
+        return None;
+    }
+    Some(key)
 }
 
 fn main() {
-    let cli = Cli::parse();
-    flags::init(cli.json, cli.quiet, cli.offline);
+    let cli = Cli::try_parse().unwrap_or_else(|mut err| {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+        if err.kind() == ErrorKind::UnknownArgument {
+            if let Some(key) = misplaced_locked_key() {
+                err.insert(
+                    ContextKind::Suggested,
+                    ContextValue::StyledStrs(vec![locked_hint(&key).into()]),
+                );
+            }
+        }
+        err.exit()
+    });
+    flags::init_with_frozen(cli.json, cli.quiet, cli.offline, cli.frozen);
 
     if let Err(err) = run(cli) {
         if flags::json() {
@@ -216,6 +321,10 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Some(Command::Init) => init_config(),
         Some(Command::Install) => install_command(),
+        Some(Command::List) => cli_cache::cache_list(),
+        Some(Command::Which { tool }) => which_command(&tool),
+        Some(Command::Exec { command }) => exec_command(&command),
+        Some(Command::Upgrade) => self_update::update(),
         Some(Command::Run {
             key,
             locked,
@@ -223,10 +332,15 @@ fn run(cli: Cli) -> Result<()> {
         }) => run_command(&key, locked, install, &passthrough),
         Some(Command::Lock) => lock_command(),
         Some(Command::Cache { action }) => match action {
-            CacheAction::List => cache_list(),
-            CacheAction::Size => cache_size(),
-            CacheAction::Clean { yes } => cache_clean(yes),
-            CacheAction::Prune { older_than, yes } => cache_prune(older_than, yes),
+            CacheAction::List => cli_cache::cache_list(),
+            CacheAction::Size => cli_cache::cache_size(),
+            CacheAction::Clean { yes } => cli_cache::cache_clean(yes),
+            CacheAction::Prune {
+                older_than,
+                dry_run,
+                yes,
+            } => cli_cache::cache_prune(older_than, yes && !dry_run),
+            CacheAction::Dir => cli_cache::cache_dir(),
         },
         Some(Command::Doctor { verify }) => doctor_command(verify),
         Some(Command::Completions { shell }) => completions_command(shell),
@@ -276,10 +390,22 @@ fn dispatch_external(args: Vec<String>, install: bool) -> Result<()> {
     };
 
     if !junk.is_empty() {
-        let hint = format!(
-            "Hint: pass arguments after `--`: `runx {key} -- {junk}`",
-            junk = junk.join(" ")
-        );
+        // A global flag placed after the key reads as a runx flag the user
+        // expects runx to act on, so `-- --install` is the wrong advice: it
+        // forwards the flag to the child, which silently does nothing.
+        let hint = if let Some(flag) = junk.iter().find(|arg| GLOBAL_FLAGS.contains(&arg.as_str()))
+        {
+            format!(
+                "Hint: `{flag}` is a runx flag, so it goes before the command: `runx {flag} {key}`"
+            )
+        } else if junk.iter().any(|arg| arg == "--locked") {
+            format!("Hint: {}", locked_hint(&key))
+        } else {
+            format!(
+                "Hint: pass arguments after `--`: `runx {key} -- {junk}`",
+                junk = junk.join(" ")
+            )
+        };
         return Err(error::UserError::new(format!(
             "Unexpected argument{plural} after `{key}`: {junk}\n{hint}",
             plural = if junk.len() == 1 { "" } else { "s" },
@@ -300,20 +426,216 @@ fn init_config() -> Result<()> {
             path.display()
         );
     }
-    fs::write(&path, config::starter_config())
-        .with_context(|| format!("Failed to write {}", path.display()))?;
+    let contents = config::starter_config_for(&cwd);
+    config::RunxConfig::parse_toml(&contents).with_context(|| {
+        format!(
+            "Internal error: generated starter config for {} is invalid TOML; refusing to write a broken {}",
+            cwd.display(),
+            config::CONFIG_FILE
+        )
+    })?;
+    fs::write(&path, &contents).with_context(|| format!("Failed to write {}", path.display()))?;
+    if let Err(err) = config::RunxConfig::load_from_dir(&cwd) {
+        let _ = fs::remove_file(&path);
+        return Err(err.context(format!(
+            "Generated {} failed validation after writing; removed broken file",
+            path.display()
+        )));
+    }
     println!("Created {}", path.display());
+
+    // RX-UX-08: `Created <path>` alone left a beginner with no idea what was
+    // detected, what the file contains, or what to run next.
+    let detected = detect::detect_runtimes(&cwd);
+    let runtimes = detect::detected_runtimes_map(&detected);
+    let manager = dep::detect(&cwd);
+    let commands: Vec<&String> = detected.inferred_commands.keys().collect();
+
+    println!("\nDetected:");
+    if runtimes.is_empty() {
+        println!("  runtimes: none; the generated [runtimes] section is an example");
+    } else {
+        for (tool, requirement) in &runtimes {
+            match detected_source(&detected, tool) {
+                Some(source) => println!("  {tool} {requirement} (from {source})"),
+                None => println!("  {tool} {requirement}"),
+            }
+        }
+    }
+    match &manager {
+        Some(detection) => println!("  package manager: {}", detection.label),
+        None => println!("  package manager: none found"),
+    }
+    if commands.is_empty() {
+        // `starter_config_for` omits `[run]` entirely when it infers nothing,
+        // so promising an example section sent users looking for one that the
+        // file does not contain.
+        println!("  commands: none inferred; add a [run] section to define some");
+    } else {
+        println!(
+            "  commands: {}",
+            commands
+                .iter()
+                .map(|key| key.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
+    // The next command depends on what the project actually needs: deps first
+    // if it has any, otherwise straight to running something.
+    let next = if manager.is_some() {
+        "runx install    # install project dependencies"
+    } else if commands.is_empty() {
+        "runx dev        # after editing [run] in runx.toml"
+    } else {
+        "runx dev        # run the dev command"
+    };
+    println!("\nNext: {next}");
     Ok(())
 }
+
+/// The project file a detected runtime requirement came from, e.g. `.nvmrc`,
+/// for the init summary.
+fn detected_source<'a>(result: &'a detect::DetectionResult, tool: &str) -> Option<&'a str> {
+    let entry = match tool {
+        "node" => result.node.as_ref(),
+        "python" => result.python.as_ref(),
+        "bun" => result.bun.as_ref(),
+        "go" => result.go.as_ref(),
+        "deno" => result.deno.as_ref(),
+        "java" => result.java.as_ref(),
+        _ => None,
+    };
+    entry
+        .and_then(|detected| detected.found())
+        .map(|runtime| runtime.source.as_str())
+}
+/// `runx which <tool>`: the exact executable a project run would use.
+///
+/// Prefers an exact requirement or a lockfile pin; a range without a lock is
+/// answered from the cache (newest installed match) rather than resolving over
+/// the network. `which` is a diagnostic and should stay instant and offline.
+fn which_command(tool: &str) -> Result<()> {
+    let tool = tool.trim().to_ascii_lowercase();
+    let home = cache::runx_home()?;
+    let cwd = env::current_dir().context("Failed to determine current directory")?;
+    let project_dir = config::find_project_dir(&cwd);
+
+    let (requirement, lockfile) = match &project_dir {
+        Some(dir) => {
+            let resolved = config::load_or_detect_runtimes_only(dir)?;
+            let requirement = resolved.inner.runtimes.get(&tool).cloned();
+            (requirement, lock::Lockfile::load(dir)?)
+        }
+        None => (None, None),
+    };
+
+    let locked = lockfile
+        .as_ref()
+        .and_then(|lockfile| lockfile.runtimes.get(&tool))
+        .filter(|entry| {
+            requirement
+                .as_deref()
+                .is_none_or(|req| entry.requirement.is_empty() || entry.requirement == req)
+        })
+        .map(|entry| entry.version.clone());
+
+    let version = match &requirement {
+        Some(req) if version::validate_concrete(&tool, req).is_ok() => req.clone(),
+        _ => locked
+            .or_else(|| newest_cached_matching(&home, &tool, requirement.as_deref()))
+            .ok_or_else(|| {
+                let what = requirement
+                    .as_deref()
+                    .map(|req| format!("{tool} `{req}`"))
+                    .unwrap_or_else(|| tool.clone());
+                error::UserError::new(format!(
+                    "No cached runtime satisfies {what}.\n\
+                 Hint: run the project command (e.g. `runx dev`) to install it, \
+                 or `runx cache list` to see what is available."
+                ))
+            })?,
+    };
+
+    let spec = runtime::resolve_runtime(&tool, &version)
+        .with_context(|| format!("Failed to resolve runtime {tool} {version}"))?;
+    let cached = cache::cached_runtime(&spec)?.ok_or_else(|| {
+        error::UserError::new(format!(
+            "{tool} {version} is not installed.\n\
+             Hint: run the project command (e.g. `runx dev`) or `runx install` to install it."
+        ))
+    })?;
+    let executable = cached
+        .bin_dirs
+        .first()
+        .map(|dir| dir.join(&spec.executable))
+        .ok_or_else(|| error::UserError::new(format!("{tool} {version} has no bin directory.")))?;
+
+    if flags::json() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "tool": tool,
+                "version": version,
+                "path": executable.display().to_string(),
+                "source": project_dir.as_ref().map(|dir| dir.display().to_string()),
+            })
+        );
+    } else {
+        println!("{}", executable.display());
+    }
+    Ok(())
+}
+
+/// Newest cached version of `tool` matching `requirement` (open-ended if none).
+fn newest_cached_matching(home: &Path, tool: &str, requirement: Option<&str>) -> Option<String> {
+    let req = match requirement {
+        Some(raw) => version::Req::parse(raw)?,
+        None => version::Req::parse("*")?,
+    };
+    cache::complete_versions(home, tool)
+        .filter_map(|name| version::Version::parse(&name))
+        .filter(|parsed| req.matches(parsed))
+        .max()
+        .map(|version| version.to_three_parts())
+}
+
+/// `runx exec -- <program> ...`: run a program with this project's isolated
+/// runtime PATH. Arguments are passed as an argv vector, never through a shell.
+fn exec_command(argv: &[String]) -> Result<()> {
+    let (run_dir, project_dir, config) = load_project_runtimes_only()?;
+    let provisioned = provision(&project_dir, &config, false)?;
+    for entry in &provisioned {
+        cache::touch_last_used(&entry.cached.root);
+    }
+    let runtimes: Vec<cache::CachedRuntime> =
+        provisioned.into_iter().map(|entry| entry.cached).collect();
+
+    let status = executor::execute_argv(argv, &runtimes, &run_dir, &project_dir)?;
+    std::io::stderr().flush().ok();
+    process::exit(status.code().unwrap_or(1));
+}
+
 fn install_command() -> Result<()> {
-    let (_, project_dir, cfg) = load_project()?;
+    let (_, project_dir, cfg) = load_project_runtimes_only()?;
     let detections = dep::detect_all(&project_dir);
     if detections.is_empty() {
-        return Err(error::UserError::new(format!(
-            "No supported dependency manager found in {}.\n\
-             Hint: ensure a package-lock.json (Node), yarn.lock (Yarn), pnpm-lock.yaml (pnpm), \
+        // A package.json with no lockfile is the common case here, and it has
+        // a one-command fix. The generic "ensure a lockfile exists" told the
+        // user what was missing but not how to produce it.
+        let hint = if project_dir.join("package.json").is_file() {
+            "Hint: package.json is present but no lockfile is. Run `npm install` \
+             to create package-lock.json, then `runx install` works."
+                .to_string()
+        } else {
+            "Hint: ensure a package-lock.json (Node), yarn.lock (Yarn), pnpm-lock.yaml (pnpm), \
              bun.lock (Bun), pyproject.toml (Python), \
-             go.mod (Go), deno.lock (Deno), or equivalent lockfile exists.",
+             go.mod (Go), deno.lock (Deno), or equivalent lockfile exists."
+                .to_string()
+        };
+        return Err(error::UserError::new(format!(
+            "No supported dependency manager found in {}.\n{hint}",
             project_dir.display()
         ))
         .into());
@@ -347,23 +669,45 @@ fn install_command() -> Result<()> {
                  Using npm because package-lock.json has higher priority.\n\
                  Skipping {}.",
                 detection.label,
+                // Only the non-npm JS managers from `is_js_manager` reach here.
+                // A new JS manager added there but not here must degrade to a
+                // vaguer warning, never panic on a diagnostic path.
                 match &detection.manager {
                     dep::DepManager::Pnpm { .. } => "pnpm-lock.yaml",
                     dep::DepManager::Yarn { .. } => "yarn.lock",
                     dep::DepManager::Bun { .. } => "bun.lock / bun.lockb / bunfig.toml",
-                    _ => unreachable!(),
+                    _ => "its lockfile",
                 },
                 detection.label
             );
             continue;
         }
 
-        if dep::deps_installed(&project_dir, &detection.manager) {
-            eprintln!("\nDependencies already installed ({})", detection.label);
-            continue;
+        match readiness::dep_state(&project_dir, &detection.manager) {
+            readiness::DepState::Installed => {
+                eprintln!("\nDependencies already installed ({})", detection.label);
+                continue;
+            }
+            // RX-UX-01: the state the report hit. `npm ci` is about to refuse
+            // this tree, so name the condition before the manager's own error
+            // scrolls past, and say that nothing has been written yet.
+            readiness::DepState::OutOfSync => {
+                // "changed after the last install" was an mtime-era claim runx
+                // no longer measures, and it named the wrong file for the
+                // commoner cause: package.json declaring a dependency the
+                // lockfile never recorded. `install_failure_context` prints the
+                // precise condition after the attempt; this line only has to be
+                // true before it.
+                eprintln!(
+                    "\nLockfile out of sync ({}): {} and the installed tree disagree.\n\
+                     No files have been modified yet.",
+                    detection.label,
+                    readiness::manifest_path(&detection.manager).display()
+                );
+                to_install.push(detection);
+            }
+            readiness::DepState::Missing => to_install.push(detection),
         }
-
-        to_install.push(detection);
     }
 
     if to_install.is_empty() {
@@ -382,8 +726,23 @@ fn install_command() -> Result<()> {
 
     let mut installed_any = false;
     for detection in &to_install {
+        let before = readiness::dep_state(&project_dir, &detection.manager);
         eprintln!("\nInstalling project dependencies ({})...", detection.label);
-        dep::install(&project_dir, detection, &runtimes)?;
+        // RX-UX-01: on failure the manager's own error is the only thing the
+        // user saw, which for npm is a raw EUSAGE dump. Add what runx knows:
+        // which state was detected, whether anything changed, and the exact
+        // recovery command.
+        if let Err(err) = dep::install(&project_dir, detection, &runtimes) {
+            let after = readiness::dep_state(&project_dir, &detection.manager);
+            // Printed rather than attached as context: anyhow renders a chain
+            // as `a: b`, which would fold this multi-line explanation onto one
+            // line and bury the manager's own error at the end of it.
+            eprintln!(
+                "\n{}",
+                readiness::install_failure_context(detection, before, after, &project_dir)
+            );
+            return Err(err);
+        }
         eprintln!("Dependencies installed successfully.");
         installed_any = true;
     }
@@ -440,6 +799,16 @@ struct Provisioned {
 /// project commands execute, while the root owns config, detection and the
 /// lockfile.
 fn load_project() -> Result<(PathBuf, PathBuf, config::RunxConfig)> {
+    load_project_impl(true)
+}
+
+/// Load a project for a command that needs runtimes but no `[run]` entry:
+/// `runx install` and `runx lock` work on projects with no inferable command.
+fn load_project_runtimes_only() -> Result<(PathBuf, PathBuf, config::RunxConfig)> {
+    load_project_impl(false)
+}
+
+fn load_project_impl(require_commands: bool) -> Result<(PathBuf, PathBuf, config::RunxConfig)> {
     let cwd = env::current_dir().context("Failed to determine current directory")?;
 
     // Walk up parent directories to find the project root.
@@ -464,7 +833,11 @@ fn load_project() -> Result<(PathBuf, PathBuf, config::RunxConfig)> {
     }
 
     // Load config from runx.toml, or fall back to auto-detection.
-    let resolved = config::load_or_detect(&project_dir)?;
+    let resolved = if require_commands {
+        config::load_or_detect(&project_dir)?
+    } else {
+        config::load_or_detect_runtimes_only(&project_dir)?
+    };
 
     // Print the transparency banner when auto-detection was used.
     if !resolved.detection_lines.is_empty() {
@@ -599,6 +972,17 @@ fn provision(
                              mutated upstream or the lockfile is stale",
                             spec.tool, spec.version
                         ))
+                    } else if format!("{err:#}").contains("status code 404") {
+                        // A 404 on a release archive means the version does not
+                        // exist upstream, which a raw "status code 404" leaves
+                        // the user to infer from a URL. Named here because this
+                        // is the only layer that knows the tool and version.
+                        err.context(format!(
+                            "{} {} does not exist upstream (the release archive returned 404).\n\
+                             Check the version in your project files against the vendor's \
+                             release list.",
+                            spec.tool, spec.version
+                        ))
                     } else {
                         err.context(format!("Failed to install {} {}", spec.tool, spec.version))
                     }
@@ -654,6 +1038,11 @@ fn run_command(
     install: bool,
     passthrough: &[String],
 ) -> Result<()> {
+    // `--frozen` is `--locked` with networking refused. RUNX_LOCKED lets CI
+    // actions (and shells) enforce the lockfile without changing every
+    // invocation.
+    let locked = locked || flags::frozen() || flags::locked_from_env();
+
     // RUNX_TIMINGS=1 mirrors mise's MISE_TIMINGS=1: opt-in per-phase timings
     // printed to stderr, used by benchmarks/shell-overhead.sh.
     let timings = env::var_os("RUNX_TIMINGS").is_some();
@@ -664,8 +1053,46 @@ fn run_command(
 
     // Resolve the command before installing anything, so a typo fails fast
     // rather than after a long download.
+    if config.run.is_empty() {
+        return Err(error::UserError::new(format!(
+            "{} in {} defines no commands under [run].\n\
+             Hint: add one (e.g. `dev = \"npm run dev\"`), or run `runx init` to create one.",
+            config::CONFIG_FILE,
+            project_dir.display()
+        ))
+        .into());
+    }
     let command = config.command(command_key)?.to_string();
     let t1 = std::time::Instant::now();
+
+    // RX-UX-03: under --offline, state the prerequisites before doing any work.
+    // Without this the first sign of an uncached runtime was a refused download
+    // URL, which reads like a network error rather than a cache miss, and gave
+    // no way to tell a missing runtime from a missing dependency.
+    //
+    // Only under --offline: an online run can fix a cache miss by downloading,
+    // so there is nothing to warn about, and printing a summary on every
+    // healthy run would change long-standing output.
+    if flags::offline() {
+        let report = readiness::Report::collect(&project_dir, &config, true);
+        eprint!("{}", report.render_preflight());
+        if let Some(blocker) = report.blockers().first() {
+            // Name the subject as well as the condition: "not installed" alone
+            // does not say whether a runtime or a dependency is missing, which
+            // is the confusion RX-UX-03 reported.
+            return Err(error::UserError::new(format!(
+                "Cannot run `{command_key}` offline: {} is {}.{}",
+                blocker.subject,
+                blocker.detail,
+                blocker
+                    .fix
+                    .as_deref()
+                    .map(|fix| format!("\nFix: {fix}"))
+                    .unwrap_or_default()
+            ))
+            .into());
+        }
+    }
 
     let provisioned = provision(&project_dir, &config, locked)?;
     let t2 = std::time::Instant::now();
@@ -721,26 +1148,29 @@ fn run_command(
     // unconditionally when deps are missing — a real JS runtime can exit 0
     // even when the inner command fails, so exit-code gating is unreliable.
     let deps_missing = deps_are_missing(&project_dir, &run_dir);
-
-    let status = executor::execute(&command, &runtimes, &run_dir, &project_dir, passthrough)?;
+    // Printed before the child starts, not after it fails. A Node
+    // MODULE_NOT_FOUND dump is ~20 lines, which pushed the one actionable line
+    // off the visible screen; the state is already known here.
     if deps_missing {
         let install_cmds = detect_install_commands(&project_dir);
         if install_cmds.len() == 1 {
             eprintln!(
-                "\nHint: project dependencies are not installed.\n\
-                 Run `{install_cmd}` in {dir}, then try again.",
+                "Warning: project dependencies are not installed.\n\
+                 Run `{install_cmd}` in {dir} if the command below fails.",
                 install_cmd = install_cmds[0],
                 dir = project_dir.display(),
             );
         } else if !install_cmds.is_empty() {
             eprintln!(
-                "\nHint: project dependencies are not installed.\n\
-                 Run one of the following in {dir}, then try again:\n  {cmds}",
+                "Warning: project dependencies are not installed.\n\
+                 Run one of the following in {dir} if the command below fails:\n  {cmds}",
                 dir = project_dir.display(),
                 cmds = install_cmds.join("\n  ")
             );
         }
     }
+
+    let status = executor::execute(&command, &runtimes, &run_dir, &project_dir, passthrough)?;
     // process::exit doesn't flush stdio; ensure the hint (eprintln!) is visible.
     std::io::stderr().flush().ok();
     process::exit(status.code().unwrap_or(1));
@@ -781,6 +1211,8 @@ fn detect_install_commands(project_dir: &Path) -> Vec<&'static str> {
                 }
             }
             dep::DepManager::PythonRequirements { .. } => "pip install -r requirements.txt",
+            dep::DepManager::Uv { .. } => "uv sync --frozen",
+            dep::DepManager::Poetry { .. } => "poetry install",
             dep::DepManager::Go { .. } => "go mod download",
             dep::DepManager::Deno { .. } => "deno install",
         };
@@ -851,7 +1283,9 @@ fn deps_are_missing(project_dir: &Path, run_dir: &Path) -> bool {
                     || project_dir.join("node_modules").is_dir())
             }
             dep::DepManager::PythonPyproject { .. }
-            | dep::DepManager::PythonRequirements { .. } => {
+            | dep::DepManager::PythonRequirements { .. }
+            | dep::DepManager::Uv { .. }
+            | dep::DepManager::Poetry { .. } => {
                 !(run_dir.join(".venv").is_dir()
                     || run_dir.join("venv").is_dir()
                     || project_dir.join(".venv").is_dir()
@@ -886,261 +1320,6 @@ fn deps_are_missing(project_dir: &Path, run_dir: &Path) -> bool {
     any_missing
 }
 
-// ── Cache subcommands ────────────────────────────────────────────────────────
-
-/// Render an age in days as something readable.
-fn format_age(entry: &cache::CacheEntry, now: u64) -> String {
-    match entry.age_days(now) {
-        Some(0) => "today".to_string(),
-        Some(1) => "1 day ago".to_string(),
-        Some(days) => format!("{days} days ago"),
-        // A legacy install has no receipt and so no timestamp.
-        None => "unknown".to_string(),
-    }
-}
-
-fn cache_list() -> Result<()> {
-    let home = cache::runx_home()?;
-    let entries = cache::list_cached(&home)?;
-    let runtimes = cache::runtimes_dir(&home);
-    let staging = cache::list_staging(&home)?;
-
-    if flags::json() {
-        let now = cache::now_secs();
-        let payload = serde_json::json!({
-            "runtimes": entries.iter().map(|entry| serde_json::json!({
-                "tool": entry.tool,
-                "version": entry.version,
-                "size_bytes": entry.size_bytes,
-                "complete": entry.complete,
-                "last_used_secs": entry.last_used_secs,
-                "age_days": entry.age_days(now),
-            })).collect::<Vec<_>>(),
-            "incomplete_downloads": staging.len(),
-            "cache_dir": runtimes.display().to_string(),
-        });
-        println!("{payload}");
-        return Ok(());
-    }
-
-    if entries.is_empty() {
-        println!("No cached runtimes in {}.", runtimes.display());
-        return Ok(());
-    }
-
-    println!("Cached runtimes in {}:", runtimes.display());
-    let now = cache::now_secs();
-    for entry in &entries {
-        println!(
-            "  {tool:<8} {version:<12} {size:>10}  last used {age}{status}",
-            tool = entry.tool,
-            version = entry.version,
-            size = cache::format_size(entry.size_bytes),
-            age = format_age(entry, now),
-            status = if entry.complete {
-                ""
-            } else {
-                "  (incomplete — see `runx doctor`)"
-            },
-        );
-    }
-
-    if !staging.is_empty() {
-        println!(
-            "\n{} incomplete download{} taking up space; run `runx cache prune` to clear.",
-            staging.len(),
-            if staging.len() == 1 { "" } else { "s" }
-        );
-    }
-
-    Ok(())
-}
-
-fn cache_size() -> Result<()> {
-    let home = cache::runx_home()?;
-    let entries = cache::list_cached(&home)?;
-    let runtime_bytes: u64 = entries.iter().map(|entry| entry.size_bytes).sum();
-
-    let staging = cache::list_staging(&home)?;
-    let staging_bytes: u64 = staging.iter().map(|path| cache::directory_size(path)).sum();
-
-    if flags::json() {
-        let payload = serde_json::json!({
-            "runtime_count": entries.len(),
-            "runtime_bytes": runtime_bytes,
-            "staging_count": staging.len(),
-            "staging_bytes": staging_bytes,
-            "total_bytes": runtime_bytes + staging_bytes,
-        });
-        println!("{payload}");
-        return Ok(());
-    }
-
-    println!(
-        "{count} runtime{plural}: {size}",
-        count = entries.len(),
-        plural = if entries.len() == 1 { "" } else { "s" },
-        size = cache::format_size(runtime_bytes)
-    );
-
-    if staging_bytes > 0 {
-        println!(
-            "{count} incomplete download{plural}: {size}",
-            count = staging.len(),
-            plural = if staging.len() == 1 { "" } else { "s" },
-            size = cache::format_size(staging_bytes)
-        );
-    }
-
-    println!(
-        "Total: {} in {}",
-        cache::format_size(runtime_bytes + staging_bytes),
-        cache::runtimes_dir(&home).display()
-    );
-    Ok(())
-}
-
-/// Delete the given runtimes, reporting rather than aborting on failure.
-///
-/// One undeletable runtime (a file still in use, which is routine on Windows)
-/// must not stop the rest from being cleaned.
-fn remove_all(entries: &[cache::CacheEntry]) -> Result<()> {
-    let mut failures = Vec::new();
-
-    for entry in entries {
-        match cache::remove_entry(&entry.root) {
-            Ok(()) => flags::info(&format!(
-                "Removed {} {} ({})",
-                entry.tool,
-                entry.version,
-                cache::format_size(entry.size_bytes)
-            )),
-            Err(err) => failures.push(format!("  {} {}: {err:#}", entry.tool, entry.version)),
-        }
-    }
-
-    if !failures.is_empty() {
-        return Err(error::UserError::new(format!(
-            "Failed to remove {} runtime{}:\n{}\n\
-             Hint: on Windows a runtime cannot be deleted while a process is using it.",
-            failures.len(),
-            if failures.len() == 1 { "" } else { "s" },
-            failures.join("\n")
-        ))
-        .into());
-    }
-    Ok(())
-}
-
-/// Clear stale staging directories, returning how many were removed.
-fn clear_stale_staging(home: &Path) -> Result<usize> {
-    let stale = cache::stale_staging(home)?;
-    for path in &stale {
-        cache::discard_staging(path);
-    }
-    Ok(stale.len())
-}
-
-/// Print what would be removed and how to confirm.
-fn report_dry_run(entries: &[cache::CacheEntry], command: &str) {
-    let total: u64 = entries.iter().map(|entry| entry.size_bytes).sum();
-    let now = cache::now_secs();
-
-    println!(
-        "Would remove {count} runtime{plural}, freeing {size}:",
-        count = entries.len(),
-        plural = if entries.len() == 1 { "" } else { "s" },
-        size = cache::format_size(total)
-    );
-    for entry in entries {
-        println!(
-            "  {tool:<8} {version:<12} {size:>10}  last used {age}",
-            tool = entry.tool,
-            version = entry.version,
-            size = cache::format_size(entry.size_bytes),
-            age = format_age(entry, now)
-        );
-    }
-    println!("\nRe-run with `{command} --yes` to delete.");
-}
-
-fn cache_clean(confirmed: bool) -> Result<()> {
-    let home = cache::runx_home()?;
-    let entries = cache::list_cached(&home)?;
-
-    if entries.is_empty() {
-        let cleared = clear_stale_staging(&home)?;
-        println!(
-            "Nothing to clean.{}",
-            if cleared > 0 {
-                format!(" Removed {cleared} incomplete download(s).")
-            } else {
-                String::new()
-            }
-        );
-        return Ok(());
-    }
-
-    // Deleting every runtime is destructive and easy to mistype, so it is a
-    // dry run unless explicitly confirmed.
-    if !confirmed {
-        report_dry_run(&entries, "runx cache clean");
-        return Ok(());
-    }
-
-    remove_all(&entries)?;
-    let cleared = clear_stale_staging(&home)?;
-    if cleared > 0 {
-        println!("Removed {cleared} incomplete download(s).");
-    }
-    println!("Cache cleaned.");
-    Ok(())
-}
-
-fn cache_prune(older_than_days: u64, confirmed: bool) -> Result<()> {
-    let home = cache::runx_home()?;
-    let now = cache::now_secs();
-
-    let stale: Vec<cache::CacheEntry> = cache::list_cached(&home)?
-        .into_iter()
-        // A runtime with no timestamp at all is left alone: without evidence of
-        // age, deleting it would be a guess. `runx doctor` reports these.
-        .filter(|entry| {
-            entry
-                .age_days(now)
-                .is_some_and(|age| age >= older_than_days)
-        })
-        .collect();
-
-    if stale.is_empty() {
-        let cleared = clear_stale_staging(&home)?;
-        println!(
-            "No runtimes unused for {older_than_days}+ days.{}",
-            if cleared > 0 {
-                format!(" Removed {cleared} incomplete download(s).")
-            } else {
-                String::new()
-            }
-        );
-        return Ok(());
-    }
-
-    if !confirmed {
-        report_dry_run(
-            &stale,
-            &format!("runx cache prune --older-than {older_than_days}"),
-        );
-        return Ok(());
-    }
-
-    remove_all(&stale)?;
-    let cleared = clear_stale_staging(&home)?;
-    if cleared > 0 {
-        println!("Removed {cleared} incomplete download(s).");
-    }
-    Ok(())
-}
-
 /// Diagnose the cache and PATH.
 ///
 /// Checks each cached runtime directory for a valid completion receipt or a
@@ -1157,6 +1336,37 @@ fn doctor_command(verify: bool) -> Result<()> {
     let stale = cache::stale_staging(&home)?;
     let mut broken: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    let runx_paths = runx_binaries_on_path();
+    let current_exe = env::current_exe()
+        .ok()
+        .map(|path| fs::canonicalize(&path).unwrap_or(path));
+    let duplicate_runx_warning = if runx_paths.len() > 1 {
+        let paths = runx_paths
+            .iter()
+            .map(|path| {
+                let current = current_exe
+                    .as_ref()
+                    .is_some_and(|current| same_executable_path(path, current));
+                format!(
+                    "  - {}{}",
+                    path.display(),
+                    if current { " (currently running)" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(format!(
+            "Warning: Multiple `runx` binaries found on PATH:\n{paths}\n\
+             This can cause version mismatches. Consider removing unused installations."
+        ))
+    } else {
+        None
+    };
+    if flags::json() {
+        if let Some(warning) = &duplicate_runx_warning {
+            notes.push(warning.clone());
+        }
+    }
     // Structured results for `--json`; ignored in human mode.
     let mut entries_json: Vec<serde_json::Value> = Vec::new();
     let mut entry = |tool: &str, version: &str, status: &str| {
@@ -1169,10 +1379,15 @@ fn doctor_command(verify: bool) -> Result<()> {
 
     if !flags::json() {
         println!("runx doctor — checking {}", runtimes.display());
+        if let Some(warning) = &duplicate_runx_warning {
+            println!("{warning}");
+        }
     }
 
     if !runtimes.exists() {
-        flags::info("  ✓ no cache yet — nothing to diagnose");
+        if !flags::json() {
+            flags::info("  ✓ no cache yet — nothing to diagnose");
+        }
     } else {
         for tool_dir in read_dir_sorted(&runtimes)? {
             let tool = file_name_of(&tool_dir);
@@ -1198,6 +1413,21 @@ fn doctor_command(verify: bool) -> Result<()> {
                     continue;
                 }
                 saw_runtime = true;
+
+                // A runtime installed before archive retention has no
+                // `.runx-archive`, so `--locked` cannot re-verify it and fails
+                // with an error that otherwise only appears at run time. Warn
+                // here, where the user is already looking for cache problems.
+                if cache::is_complete(&version_dir)
+                    && !version_dir.join(cache::CACHED_ARCHIVE).is_file()
+                {
+                    notes.push(format!(
+                        "{tool} {name}: no retained release archive, so `--locked` runs \
+                         cannot verify it (ordinary runs are unaffected) — delete {} \
+                         and re-run to reinstall it",
+                        version_dir.display()
+                    ));
+                }
 
                 let spec = runtime::resolve_runtime(&tool, &name).ok();
                 if cache::is_complete(&version_dir) {
@@ -1272,13 +1502,26 @@ fn doctor_command(verify: bool) -> Result<()> {
         ));
     }
 
+    // RX-UX-05: versions and verification state are above; disk usage needed a
+    // separate `runx cache size`. Report it here so one command answers all
+    // three questions, and point at the commands that manage it.
+    let cache_total = cache::directory_size(&runtimes);
+
+    let project_dir = env::current_dir()
+        .ok()
+        .and_then(|cwd| config::find_project_dir(&cwd));
+    let runtime_advice = project_dir.as_deref().and_then(runtime_table_advice);
     if flags::json() {
+        if let Some(advice) = runtime_advice {
+            notes.push(advice.to_owned());
+        }
         // Structured report on stdout; a failing doctor still exits non-zero
         // with its summary as a JSON error on stderr (via the top-level
         // handler), so scripts can detect failure without parsing this body.
         let payload = serde_json::json!({
             "healthy": broken.is_empty(),
             "cache_dir": runtimes.display().to_string(),
+            "cache_bytes": cache_total,
             "runtimes": entries_json,
             "notes": notes,
             "broken": broken,
@@ -1297,19 +1540,79 @@ fn doctor_command(verify: bool) -> Result<()> {
 
     // Show the exact PATH runx would prepend for the current project, if run
     // from one — the direct answer to "why is the wrong version running".
-    if let Ok(cwd) = env::current_dir() {
-        if let Some(project_dir) = config::find_project_dir(&cwd) {
-            print_project_detection(&project_dir, &mut notes)?;
-            let resolved = config::load_or_detect(&project_dir)?;
-            print_resolved_paths(&project_dir, &resolved.inner)?;
+    //
+    // `not_ready` counts project-readiness failures separately from `broken`:
+    // a missing dependency is not a damaged cache, and `broken` drives both the
+    // exit code and the cache-repair advice. Keeping them apart preserves
+    // doctor's exit-code contract for anyone running it as a health gate.
+    let mut not_ready = Vec::new();
+    // Project-scoped notes are collected separately from the cache-wide ones
+    // gathered above. Printing both under one heading put cache findings — a
+    // Python with no recorded digest, say — inside "Project readiness" for a
+    // project that uses neither Python nor that runtime.
+    let mut project_notes = Vec::new();
+    if let Some(project_dir) = project_dir {
+        if let Some(advice) = runtime_advice {
+            project_notes.push(advice.to_owned());
         }
+        print_project_detection(&project_dir, &mut project_notes)?;
+        let resolved = config::load_or_detect_runtimes_only(&project_dir)?;
+        print_resolved_paths(&project_dir, &resolved.inner)?;
+
+        // RX-UX-06: the session could not tell whether doctor looked at
+        // dependencies, the lockfile or offline readiness. It did not.
+        // Every check carries its own pass/warn/fail reason.
+        let report = readiness::Report::collect(&project_dir, &resolved.inner, flags::offline());
+        println!("Project readiness in {}:", project_dir.display());
+        for line in readiness::render_section(&report) {
+            println!("{line}");
+        }
+        for note in &project_notes {
+            println!("  ~ {note}");
+        }
+        // Warnings count here, not just blockers: a warn means a
+        // prerequisite is unmet, and printing "everything looks healthy"
+        // under a ✗ or ~ made `runx doctor` useless as a health gate —
+        // `runx dev` exited 1 on a project doctor had just called healthy.
+        // The exit code still reflects cache health only, so anyone using
+        // doctor as a gate keeps the contract they have.
+        not_ready = report
+            .checks()
+            .filter(|check| check.status != readiness::Status::Pass)
+            .map(|check| format!("{}: {}", check.subject, check.detail))
+            .collect();
     }
 
+    println!(
+        "Cache: {} in {}",
+        cache::format_size(cache_total),
+        runtimes.display()
+    );
+    // Cache-wide findings belong here, under the cache heading, whether or not
+    // the current directory is a project at all.
     for note in &notes {
         println!("  ~ {note}");
     }
+    println!(
+        "  Manage it with `runx cache list`, `runx cache size`, \
+         `runx cache prune`, `runx cache clean`."
+    );
+
     if broken.is_empty() {
-        println!("✓ everything looks healthy");
+        // Don't claim health while a readiness check above printed a ✗ or ~.
+        if not_ready.is_empty() {
+            println!("✓ everything looks healthy");
+        } else {
+            // "unresolved checks", not "cannot run": a warn may be an absent
+            // runx.lock, which pins nothing but stops nothing. The ✗/~ marks
+            // in the section above already say which are fatal.
+            println!(
+                "✓ the runtime cache is healthy\n\
+                 ~ this project has unresolved checks: {}\n\
+                   See the project readiness section above for each fix.",
+                not_ready.join("; ")
+            );
+        }
         return Ok(());
     }
 
@@ -1326,6 +1629,18 @@ fn doctor_command(verify: bool) -> Result<()> {
         if broken.len() == 1 { "" } else { "s" }
     ))
     .into())
+}
+
+/// Check the original keys before deserialization discards unknown tables.
+/// An unreadable or invalid file should not change JSON doctor's cache verdict.
+fn runtime_table_advice(project_dir: &Path) -> Option<&'static str> {
+    let raw = fs::read_to_string(project_dir.join(config::CONFIG_FILE)).ok()?;
+    let table = raw.parse::<toml::Table>().ok()?;
+    if table.get("runtime").is_some_and(toml::Value::is_table) && !table.contains_key("runtimes") {
+        Some("runx.toml: Did you mean [runtimes] instead of [runtime]? The singular table is ignored.")
+    } else {
+        None
+    }
 }
 
 /// Report what auto-detection would find in the current project, so a
@@ -1444,6 +1759,60 @@ fn managed_tools() -> Vec<&'static str> {
     ids
 }
 
+/// Find distinct executable `runx` files in PATH order.
+fn runx_binaries_on_path() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    let executable = "runx.exe";
+    #[cfg(not(windows))]
+    let executable = "runx";
+
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(executable);
+        if !is_executable_file(&candidate) {
+            continue;
+        }
+        let resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
+        if !found
+            .iter()
+            .any(|existing| same_executable_path(existing, &resolved))
+        {
+            found.push(resolved);
+        }
+    }
+    found
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
+fn same_executable_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
 /// Find PATH entries resolving to one of the managed tools *inside* the runx
 /// cache. Such a shim survives `runx cache clean` and then silently runs
 /// nothing, so doctor flags it.
@@ -1472,7 +1841,7 @@ fn runx_shims_on_path(home: &Path) -> Vec<(String, PathBuf)> {
 /// it was actually verified, so locking without installing would mean writing
 /// hashes runx never checked.
 fn lock_command() -> Result<()> {
-    let (_run_dir, project_dir, config) = load_project()?;
+    let (_run_dir, project_dir, config) = load_project_runtimes_only()?;
 
     if config.runtimes.is_empty() {
         return Err(

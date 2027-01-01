@@ -2,7 +2,7 @@
 
 # 🚀 Runx
 
-### Universal Project Launcher with Portable Runtimes
+### Project Launcher with Portable Runtimes
 
 Run projects with reproducible, isolated runtimes — no global installations, no shell integration.
 
@@ -11,8 +11,19 @@ Run projects with reproducible, isolated runtimes — no global installations, n
 [![License](https://img.shields.io/github/license/aryankahar31/runx?cacheSeconds=60)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/aryankahar31/runx)
+[![GitHub Marketplace: Setup Runx](https://img.shields.io/badge/Marketplace-Setup%20Runx-blue?logo=github-actions)](https://github.com/marketplace/actions/setup-runx)
 
 **🌐 [runx-cli.vercel.app](https://runx-cli.vercel.app/)**
+
+</div>
+
+An unrelated crates.io project named `runx` exists; this tool's package is
+`runx-launcher`, while its installed binary and Rust library crate are both
+named `runx`.
+
+<div align="center">
+
+![runx demo: zero-config Node 20.11.0 detection from .nvmrc, SHA-256 verification, isolated execution, and warm-cache run with no global Node installed](demo/runx.gif)
 
 </div>
 
@@ -54,6 +65,8 @@ Running `npm run dev`
 - [Architecture](#architecture)
 - [CLI Reference](#cli-reference)
 - [Roadmap](#roadmap)
+- [Zero-admin machines](#zero-admin-machines)
+- [CI and containers](#ci-and-containers)
 - [Documentation](#documentation)
 
 ---
@@ -73,29 +86,48 @@ Modern projects pin runtime versions per project; your machine has one global `P
 
 Runx is not an IDE, build system, or language-specific package manager. It provisions and isolates the runtimes your project's commands run with — nothing more.
 
-- VS Code / any editor → terminal or task runner → `runx dev` → node/python/go/bun/deno → your app
+- VS Code / any editor → terminal or task runner → `runx dev` → node/python/go/bun/deno/java → your app
 - Android Studio → Gradle / Android SDK → (optionally) runx providing the underlying JVM/Node runtime
 
 If your workflow needs full IDE tooling, build orchestration, or platform-specific SDKs, those tools still own that job. Runx's job is narrower: resolve, verify, cache, isolate, and run the exact runtime version a project declares.
 
 ## Quick Start
 
-Install (macOS / Linux):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/aryankahar31/runx/main/install.sh | sh
-```
+| Channel | v0.7.4 status | Command / destination |
+| --- | --- | --- |
+| Install script (macOS / Linux) | Available now | `curl -fsSL https://raw.githubusercontent.com/aryankahar31/runx/main/install.sh \| sh` |
+| Install script (Windows) | Available now | `iwr https://raw.githubusercontent.com/aryankahar31/runx/main/install.ps1 \| iex` |
+| GitHub release binaries | Available now | [Releases](https://github.com/aryankahar31/runx/releases) |
+| Cargo | Available now | `cargo install runx-launcher` (installs `runx`) |
+| cargo-binstall | Available now | `cargo binstall runx-launcher` (installs `runx`) |
+| npm | Available now | `npx runx-launcher dev` (or `npx --package runx-launcher -- runx dev`) |
+| Homebrew | Available now | `brew install aryankahar31/tap/runx-launcher` (installs `runx`) |
+| Winget | Planned / pending submission | `winget install aryankahar31.runx-launcher` |
+| Scoop | Planned / pending submission | `scoop bucket add aryankahar31 https://github.com/aryankahar31/scoop-bucket; scoop install runx-launcher` |
+| AUR | Planned / pending submission | `yay -S runx-launcher-bin` (Waiting for Arch AUR registration to reopen) |
+| Nix | Planned / pending submission | `runx-launcher` flake package |
 
 > Behind a network that blocks Fastly (`raw.githubusercontent.com`)? Use the jsDelivr mirror:
 > `curl -fsSL https://cdn.jsdelivr.net/gh/aryankahar31/runx@main/install.sh | sh`
 
-Windows PowerShell:
+All four official channels are live for v0.7.4: the install scripts and release
+binaries, the [`runx-launcher`](https://crates.io/crates/runx-launcher) crate on
+crates.io, the [`runx-launcher`](https://www.npmjs.com/package/runx-launcher)
+npm wrapper, and Homebrew via
+[`aryankahar31/homebrew-tap`](https://github.com/aryankahar31/homebrew-tap) (`brew install aryankahar31/tap/runx-launcher`). Winget,
+Scoop, AUR, and Nix remain planned / pending their separate
+submissions; the AUR `runx-launcher-bin` package waits for Arch to reopen
+registration. The release
+workflow renders package versions and archive digests; downstream packages
+still need review and publication. See [`LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md).
 
-```powershell
-iwr https://raw.githubusercontent.com/aryankahar31/runx/main/install.ps1 | iex
-```
+Install via Homebrew: `brew install aryankahar31/tap/runx-launcher` (installs the
+`runx` binary).
 
-Both scripts verify the downloaded binary against its published SHA-256 checksum before installing — see [Security](#security).
+For published releases, the curl and PowerShell installers verify the release
+archive's SHA-256 checksum — see [Security](#security).
+
+Upgrading from v0.6.x: run `runx self update` (the `upgrade` alias exists from v0.7.0). If `runx --version` shows an old version after installing a second way, run `which -a runx` and remove the duplicate.
 
 Initialize a project:
 
@@ -128,7 +160,7 @@ Or skip `runx.toml` entirely — if your project already has a `.nvmrc`, `pyproj
 
 ### Runtime management
 
-- Node.js, Python, Bun, Go, Deno
+- Node.js, Python, Bun, Go, Deno, Java (Temurin 9+)
 - Automatic downloads with retry, exponential backoff and **resume**
 - Semver/range resolution to the newest matching release
 - Shared runtime cache across all projects
@@ -143,12 +175,14 @@ Or skip `runx.toml` entirely — if your project already has a `.nvmrc`, `pyproj
 
 ### Developer experience
 
-- Zero-config auto-detection (every `package.json` script becomes a run command), or explicit `runx.toml`
-- `runx install` / `--install` — install project dependencies (npm, Yarn, pnpm, Bun, pip, Go) using the managed runtime
+- Zero-config auto-detection (`package.json` scripts become run keys; names
+  matching built-in commands use `runx run <key>`), or explicit `runx.toml`
+- `runx install` / `--install` — install project dependencies (npm, Yarn, pnpm, Bun, pip, uv, Poetry, Go) using the managed runtime
 - No shell integration required, ever — nothing happens until you type `runx`
 - Cross-platform: Linux, macOS, Windows
 - Scripting modes: `--json`, `--quiet`, `--offline`
-- `runx doctor` (plus `doctor --verify`, an integrity sweep over cached executables), cache management (`list`/`size`/`clean`/`prune`), `self update`, shell completions
+- `runx doctor` — cache integrity, stale PATH shims, and project readiness (runtime, package manager, dependencies, lockfile) with a pass/warn/fail reason per check; `doctor --verify` checks cached runtime entry-point executables against their recorded digests where available
+- Cache management (`list`/`size`/`clean`/`prune`), `self update`, shell completions
 
 ## Supported Runtimes
 
@@ -159,12 +193,12 @@ Or skip `runx.toml` entirely — if your project already has a `.nvmrc`, `pyproj
 | Bun | ✅ |
 | Go | ✅ |
 | Deno | ✅ |
-| Java | 🚧 Planned |
-| .NET | 🚧 Planned |
+| Java (Eclipse Temurin, 9+) | ✅ |
+| Ruby, PHP, .NET | 🚧 Planned — see [ROADMAP.md](ROADMAP.md) |
 
 ## Zero-Config Detection
 
-Runx automatically detects runtimes from files your project already uses — `.nvmrc`, `.python-version`, `pyproject.toml`, `Pipfile`, `package.json` `engines`, `go.mod`, and Bun/Deno version files. Multiple runtimes are detected together and share one isolated environment, and every script in `package.json` becomes a run command (`runx dev`, `runx test`, `runx build`, …) without any configuration.
+Runx automatically detects runtimes from files your project already uses — `.nvmrc`, `.python-version`, `pyproject.toml`, `Pipfile`, `package.json` `engines`, `go.mod`, `.java-version`, `.sdkmanrc`, and Bun/Deno version files. Multiple runtimes are detected together and share one isolated environment. Every `package.json` script becomes a run key without configuration; names matching built-in commands are invoked with `runx run <key>`.
 
 Detection never writes to disk and never merges with an existing `runx.toml`; explicit configuration always wins.
 
@@ -213,7 +247,10 @@ What runx combines in one editor-independent workflow:
 | No shell integration required | ✅ |
 | Lockfile with per-platform checksums | ✅ |
 
-Traditional version managers (nvm, Volta, pyenv, asdf, mise) each cover parts of this list differently — several require shell hooks or shims, and none read `package.json` `engines` / `pyproject.toml` directly today. Runx does not claim to reinvent runtime management; its focus is combining provisioning, detection, isolation, verification, and execution into one workflow.
+Traditional version managers (nvm, Volta, pyenv, asdf, mise) cover parts of
+this list differently. Runx's focus is combining provisioning, detection,
+isolation, verification, and execution in one workflow. The detailed
+third-party comparison is best-effort and may change as those tools evolve.
 
 **[View the detailed per-tool comparison →](docs/comparison.md)**
 
@@ -223,11 +260,20 @@ Headline numbers on warm cache (macOS, Apple silicon, zsh — full method in [do
 
 | Measurement | Mean |
 | :-- | --: |
-| Complete `runx <key>` run, warm cache | 5.9 ms |
-| Runx overhead before your command starts | ~0.2 ms, **once per invocation** |
-| Shell-hook alternative (`mise activate`) | +15.2 ms **per prompt render** |
+| Complete `runx <key>` run, warm cache | 11.0 ms |
+| Runx overhead before your command starts | ~0.25 ms, **once per invocation** |
+| Interactive zsh startup with mise activation | +19.7 ms versus the no-hook baseline |
 
-Because runx adds no shell hook, prompts without `runx` pay nothing at all.
+This benchmark measures shell startup with an empty config versus one that
+loads `mise activate`; it does not measure repeated prompt renders. Runx has no
+shell hook, so it adds no runx work during shell startup or prompt rendering.
+
+`--locked` is the exception: it re-extracts each runtime's archive and compares
+it against the cached tree on every run. A previous single-machine measurement
+recorded in the v0.6.2 notes was ~2.1 s for one runtime versus 133 ms for the
+same run without `--locked`; this is not part of the current shell benchmark.
+The extra verification cost suits CI and release builds rather than an
+edit-run loop.
 
 **[View full benchmark methodology →](docs/benchmarks.md)**
 
@@ -265,21 +311,39 @@ Runtimes are cached under `~/.runx/runtimes/<tool>/<version>/` and reused across
 
 ```bash
 runx dev              # run a key from [run] (any non-builtin word works)
-runx build            # same — detected projects expose every package.json script
+runx build            # run a non-reserved package.json script
 runx run test --locked # enforce the lockfile, including cached artifact integrity
+runx --frozen test     # --locked plus --offline (CI default)
 runx init             # create a starter runx.toml
 runx lock             # write runx.lock
 runx install          # install project dependencies (npm ci, pnpm install, pip, etc.)
 runx doctor           # diagnose cache, PATH and detection issues
-runx doctor --verify  # also hash each runtime against its install-time digest
-runx cache list       # also: size, clean, prune (--older-than N)
-runx self update      # verified atomic binary swap
+runx doctor --verify  # hash cached runtime entry points against recorded digests where available
+runx list             # cached runtimes (alias: runx cache list)
+runx which node       # executable this project's run would use
+runx exec -- make     # run an arbitrary program with the project's runtime PATH
+runx cache list       # also: size, dir, clean, prune (--older-than N, --dry-run)
+runx self update      # verified atomic binary swap (alias: runx upgrade)
 runx completions zsh  # bash, zsh, fish, powershell
 
-runx --json doctor    # machine-readable output (also: cache list/size)
+runx --json doctor    # machine-readable output (also: cache list/size/dir)
 runx --quiet dev      # suppress banners and progress bars
 runx --offline dev    # block runx network operations, not child networking
 runx --install dev    # install project dependencies before running the command
+```
+
+### Runtime cache path
+
+Use `runx --json cache dir` to read the runtime cache path in a script. The
+`path` field matches `runx cache dir` and points to the `runtimes` directory
+inside `RUNX_HOME` (default `~/.runx`). This lookup needs no runtime download.
+
+```python
+import json
+import subprocess
+
+output = subprocess.check_output(["runx", "--json", "cache", "dir"], encoding="utf-8")
+print(json.loads(output)["path"])
 ```
 
 ### Dependency installation
@@ -289,15 +353,37 @@ runx --install dev    # install project dependencies before running the command
 | Lockfile | Manager | Install command |
 |----------|---------|-----------------|
 | `package-lock.json` | npm | `npm ci` |
-| `yarn.lock` | Yarn | `yarn install` |
-| `pnpm-lock.yaml` | pnpm | `pnpm install` |
+| `yarn.lock` | Yarn | `yarn install`, or Corepack/`npx` at the `packageManager` pin, falling back when Yarn is not installed |
+| `pnpm-lock.yaml` | pnpm | `pnpm install`, or Corepack/`npx` at the `packageManager` pin, falling back when pnpm is not installed |
 | `bun.lock` / `bun.lockb` | Bun | `bun install` |
 | `pyproject.toml` | pip | `pip install -e .` or individual deps |
 | `requirements.txt` | pip | `pip install -r requirements.txt` |
+| `uv.lock` | uv | `uv sync --frozen` (supersedes pip detection) |
+| `poetry.lock` | Poetry | `poetry install` (supersedes pip detection) |
 | `go.mod` | Go | `go mod download` |
-| `deno.lock` | Deno | `deno install` |
+| `deno.lock` | Deno | `deno install` (Deno 2.x), `deno cache <entrypoint>` (Deno 1.x) |
 
 `runx --install <key>` does the same inline: install dependencies, then run the command. When dependencies are already up to date, the install is skipped.
+
+#### What each command prepares
+
+Runtime readiness and dependency readiness are separate steps, and only `--install` does both:
+
+| Command | Runtimes | Project dependencies | Runs your command |
+|---------|----------|----------------------|-------------------|
+| `runx install` | installed if missing | installed | no |
+| `runx --install dev` | installed if missing | installed | yes |
+| `runx dev` | installed if missing | **no** — prints a hint if they are missing | yes |
+| `runx lock` | installed (a digest can only be recorded for verified bytes) | no | no |
+
+`runx doctor` reports both kinds of readiness without changing anything, and `runx --offline <key>` prints the same summary before it runs.
+
+Dependency state is reported as one of four conditions, each with the command that resolves it:
+
+- **already installed** — nothing to do
+- **not installed** — `runx install`
+- **lockfile out of sync** — the lockfile changed after the last install. For npm this is what `npm ci` refuses, so the fix is `npm install`
+- **nothing to install** — no recognised manifest in the project
 
 Global flags work before any subcommand (`runx --json <command>`).
 
@@ -312,42 +398,64 @@ Pass arguments through with `--`: `runx dev -- --port 3000`. Without `--`, extra
 | `NO_PROXY` | Comma-separated hosts that bypass the proxy (`*` disables it entirely). Loopback always bypasses. |
 | `RUNX_RESOLUTION` | `latest` (default) or `minimum` — see [strict mode](docs/runtime-resolution.md#strict-mode). |
 | `GITHUB_TOKEN` | Optional. Raises GitHub API rate limits for Bun/Deno/Python lookups (60 → 5000 req/hour). Sent only to `api.github.com`. |
+| `RUNX_LOCKED` | `1` makes every run command behave as if `--locked` was passed. |
 | `RUNX_REQUIRE_SIGNATURE` | `1` makes a missing cosign signature an error instead of a warning. |
 
-There is no telemetry, and runx makes no network requests beyond fetching runtime release metadata, archives, and their checksums.
+There is no telemetry. Runx itself makes outbound requests for runtime release
+metadata, archives and checksums, and for its own release/update metadata,
+archives, checksums, and optional Sigstore bundles. Child processes such as
+npm, uv, or Poetry manage their own network access.
 
 ## Roadmap
 
-**Current** (v0.5)
+The current release scope and planned work are tracked in
+[`ROADMAP.md`](ROADMAP.md). v0.7.0 added Java, lock enforcement, daily-use CLI
+commands, dependency lockfile support, a GitHub Action, and packaging
+templates. v0.7.1 names the Cargo and npm packages `runx-launcher`; downstream
+package submissions remain manual launch steps.
 
-- Node.js, Python, Bun, Go, Deno
-- `runx.lock` + `--locked`, Sigstore/cosign signing
-- Cache management, `doctor`, `self update`, completions
-- Multi-runtime detection and isolated multi-runtime `PATH`
+## Zero-admin machines
 
-**Next**
+runx needs no `sudo`, system package manager, or writable system directory. The
+binary, runtimes, and downloads all live under `~/.runx` (or `RUNX_HOME`), and
+runx never edits your shell files on its own. The installer may ask before
+adding `~/.runx/bin` to `PATH`; `RUNX_INSTALL_NO_MODIFY_PATH=1` skips even that
+prompt.
 
-- Java, .NET
-- Monorepo / workspace support
-- Pre/post run hooks
+See [docs/zero-admin.md](docs/zero-admin.md) for cache locations, offline
+recipes, and the honest limits (runx installs language runtimes, not system
+libraries).
 
-**Future**
+## CI and containers
 
-- Plugin system and runtime registry
-- VS Code extension
-- Homebrew, Scoop, Winget, Chocolatey
-- Stable API
+The official [**Setup Runx**](https://github.com/marketplace/actions/setup-runx) GitHub Action ([`aryankahar31/setup-runx`](https://github.com/aryankahar31/setup-runx), `v1.0.0`) is published on the GitHub Marketplace and verified across Linux, macOS, and Windows. It downloads immutable release binaries with SHA-256 verification, caches `~/.runx/runtimes`, and can enforce `runx.lock`:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: aryankahar31/setup-runx@v1
+  with:
+    version: '0.7.4'
+    locked: true
+- run: runx test
+```
+
+For reproducible example workflows across Node.js, Python, Go, Java, Rust, monorepos, and non-interactive shells, see [`aryankahar31/runx-examples`](https://github.com/aryankahar31/runx-examples). Existing workflows referencing `aryankahar31/runx/setup-runx@main` remain supported for backward compatibility (see [`setup-runx/`](setup-runx/)). For
+containers, [`docs/docker.md`](docs/docker.md) covers building the included
+`Dockerfile` recipe and keeping the runtime cache across runs. The image is not
+built in CI or published by this repository.
 
 ## Documentation
 
-- [Website](https://runx-cli.vercel.app/) — overview, quick start, benchmarks
+- [Website](https://runx-cli.vercel.app/) — overview, quick start, benchmarks ([source](website/))
 - [Zero-Config Detection](docs/zero-config.md) — every detected file, priority order, inference rules
+- [Zero-admin machines](docs/zero-admin.md) — no root, no system installs, `RUNX_HOME` on locked-down hosts
 - [Runtime Resolution](docs/runtime-resolution.md) — range semantics, strict mode, registry freshness
 - [Lockfiles](docs/lockfile.md) — format, platform artifacts, CI enforcement
 - [Security](docs/security.md) — verification model, manual release verification
 - [Architecture](docs/architecture.md) — isolation guarantees, atomic installs
 - [Benchmarks](docs/benchmarks.md) — shell-overhead methodology, freshness checks
 - [Comparison](docs/comparison.md) — per-tool matrix vs nvm/Volta/pyenv/asdf/mise
+- [Containers](docs/docker.md) — build and use the image
 - [Changelog](CHANGELOG.md) — every release from v0.1.0 onward
 
 ---
@@ -362,7 +470,7 @@ branch → PR → CI workflow and how releases are cut. Please ensure:
 - Existing tests continue to pass; new features include tests
 - Documentation is updated
 
-You need a stable Rust toolchain ([rustup](https://rustup.rs)) with the
+You need a stable Rust toolchain (1.88 or newer, via [rustup](https://rustup.rs)) with the
 `rustfmt` and `clippy` components — CI enforces all four commands below:
 
 ```bash

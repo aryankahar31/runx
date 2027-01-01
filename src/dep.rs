@@ -14,6 +14,8 @@ pub enum DepManager {
     Pnpm { lockfile: PathBuf },
     PythonPyproject { pyproject: PathBuf },
     PythonRequirements { requirements: PathBuf },
+    Uv { lockfile: PathBuf },
+    Poetry { lockfile: PathBuf },
     Bun { lockfile: PathBuf },
     Go { gomod: PathBuf },
     Deno { lockfile: PathBuf },
@@ -64,7 +66,23 @@ pub fn detect_all(project_dir: &Path) -> Vec<DepDetection> {
             label: "yarn",
         });
     }
-    if project_dir.join("pyproject.toml").is_file() {
+    // A uv/poetry lockfile supersedes pip's pyproject/requirements handling:
+    // installing through pip as well would create or overwrite a second venv.
+    let uv_lock = project_dir.join("uv.lock");
+    let poetry_lock = project_dir.join("poetry.lock");
+    if uv_lock.is_file() {
+        detections.push(DepDetection {
+            manager: DepManager::Uv { lockfile: uv_lock },
+            label: "uv",
+        });
+    } else if poetry_lock.is_file() {
+        detections.push(DepDetection {
+            manager: DepManager::Poetry {
+                lockfile: poetry_lock,
+            },
+            label: "poetry",
+        });
+    } else if project_dir.join("pyproject.toml").is_file() {
         detections.push(DepDetection {
             manager: DepManager::PythonPyproject {
                 pyproject: project_dir.join("pyproject.toml"),
@@ -72,7 +90,11 @@ pub fn detect_all(project_dir: &Path) -> Vec<DepDetection> {
             label: "pip (pyproject.toml)",
         });
     }
-    if project_dir.join("requirements.txt").is_file() {
+    if !detections
+        .iter()
+        .any(|d| matches!(d.manager, DepManager::Uv { .. } | DepManager::Poetry { .. }))
+        && project_dir.join("requirements.txt").is_file()
+    {
         detections.push(DepDetection {
             manager: DepManager::PythonRequirements {
                 requirements: project_dir.join("requirements.txt"),
@@ -204,8 +226,15 @@ pub fn deps_installed(project_dir: &Path, manager: &DepManager) -> bool {
                 (_, Err(_)) => false,
             }
         }
-        DepManager::PythonPyproject { .. } | DepManager::PythonRequirements { .. } => {
-            // Check for standard venv directories.
+        DepManager::PythonPyproject { .. }
+        | DepManager::PythonRequirements { .. }
+        | DepManager::Uv { .. }
+        | DepManager::Poetry { .. } => {
+            // Check for standard venv directories. uv always creates a project
+            // .venv; Poetry usually does when `virtualenvs.in-project` is on,
+            // which is the common modern setup.
+            // shortcut: Poetry envs outside the project look uninstalled,
+            // upgrade with `poetry env info --path` when this matters.
             project_dir.join(".venv").is_dir() || project_dir.join("venv").is_dir()
         }
         DepManager::Bun { lockfile } => {
@@ -257,6 +286,31 @@ pub fn deps_installed(project_dir: &Path, manager: &DepManager) -> bool {
     }
 }
 
+/// True when a dependency tree exists at all, regardless of freshness.
+///
+/// [`deps_installed`] answers "are deps usable right now", which conflates
+/// never-installed with installed-then-lockfile-edited. Those need different
+/// recovery commands (RX-UX-01), so this reports only presence and lets
+/// `readiness::dep_state` tell the two apart.
+pub fn deps_present(project_dir: &Path, manager: &DepManager) -> bool {
+    match manager {
+        DepManager::Npm { .. }
+        | DepManager::Yarn { .. }
+        | DepManager::Pnpm { .. }
+        | DepManager::Bun { .. } => project_dir.join("node_modules").is_dir(),
+        DepManager::PythonPyproject { .. }
+        | DepManager::PythonRequirements { .. }
+        | DepManager::Uv { .. }
+        | DepManager::Poetry { .. } => {
+            project_dir.join(".venv").is_dir() || project_dir.join("venv").is_dir()
+        }
+        DepManager::Go { .. } => project_dir.join("go.sum").is_file(),
+        // deno.lock is manifest and proof at once, so presence and freshness
+        // are the same question; defer to the freshness check.
+        DepManager::Deno { .. } => deps_installed(project_dir, manager),
+    }
+}
+
 /// Install project dependencies using the runx-managed runtime.
 pub fn install(
     project_dir: &Path,
@@ -272,6 +326,10 @@ pub fn install(
         DepManager::Go { .. } => install_go(project_dir, runtimes),
         DepManager::Pnpm { .. } => install_pnpm(project_dir, runtimes),
         DepManager::Deno { .. } => install_deno(project_dir, runtimes),
+        DepManager::Uv { .. } => install_python_tool(project_dir, runtimes, "uv", "sync --frozen"),
+        DepManager::Poetry { .. } => {
+            install_python_tool(project_dir, runtimes, "poetry", "install")
+        }
     }
 }
 
@@ -425,67 +483,191 @@ fn install_go(project_dir: &Path, runtimes: &[CachedRuntime]) -> Result<()> {
 
 /// Install project dependencies via Deno.
 ///
-/// Uses the runx-managed Deno runtime to run `deno install` which
-/// reads the lockfile and installs dependencies.
+/// Deno 2 installs project deps with a bare `deno install`. Deno 1 has no
+/// project-wide equivalent — `deno install` there installs binaries and needs
+/// a command — so the module graph is cached from the project entrypoints
+/// instead, which is what "installed" means on 1.x.
 fn install_deno(project_dir: &Path, runtimes: &[CachedRuntime]) -> Result<()> {
     let deno = find_runtime(runtimes, "deno")
         .context("Deno runtime not provisioned — cannot run deno install")?;
     let path = build_path(deno)?;
-    let status = run_shell_command("deno install", project_dir, &path)?;
+    // The version is the cache path's last component: runtimes/deno/1.40.0.
+    let version = deno
+        .root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("2");
+    let command = deno_install_command(project_dir, version)?;
+    let status = run_shell_command(&command, project_dir, &path)?;
     if status.success() {
         Ok(())
     } else {
         Err(anyhow::anyhow!(
-            "`deno install` failed in {} with exit code {}",
+            "`{command}` failed in {} with exit code {}",
             project_dir.display(),
             status.code().unwrap_or(-1)
         ))
     }
+}
+
+/// The dep-install command for a Deno of `version`, in `project_dir`.
+fn deno_install_command(project_dir: &Path, version: &str) -> Result<String> {
+    let major: u32 = version
+        .split('.')
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(2);
+    if major >= 2 {
+        return Ok("deno install".to_string());
+    }
+
+    const ENTRYPOINTS: &[&str] = &[
+        "main.ts",
+        "main.tsx",
+        "main.js",
+        "mod.ts",
+        "mod.js",
+        "index.ts",
+        "index.tsx",
+        "index.js",
+        "src/main.ts",
+        "src/main.js",
+        "src/index.ts",
+        "src/index.js",
+    ];
+    let found: Vec<&str> = ENTRYPOINTS
+        .iter()
+        .copied()
+        .filter(|entry| project_dir.join(entry).is_file())
+        .collect();
+    if found.is_empty() {
+        return Err(anyhow::anyhow!(
+            "Deno {version} has no project-wide install command, and no entrypoint \
+             (main.ts, mod.ts, index.ts, …) was found to cache.\n\
+             Hint: pin a Deno 2.x in runx.toml, or add an entrypoint file."
+        ));
+    }
+    Ok(format!("deno cache {}", found.join(" ")))
 }
 
 /// Install project dependencies via pnpm.
 ///
-/// pnpm is a separate package manager — it is NOT bundled with Node.
-/// The user's system must have pnpm installed (e.g. `npm install -g pnpm`
-/// or via corepack). This function finds the managed Node runtime so the
-/// correct Node version is on PATH, then delegates to the system pnpm.
+/// pnpm is a separate package manager — it is NOT bundled with Node, so the
+/// managed Node only supplies the runtime. This function finds it so the
+/// correct Node version is on PATH, then delegates to [`install_js_tool`].
 fn install_pnpm(project_dir: &Path, runtimes: &[CachedRuntime]) -> Result<()> {
     let node = find_runtime(runtimes, "node")
         .context("Node runtime not provisioned — cannot run pnpm install")?;
     let path = build_path(node)?;
-    let status = run_shell_command("pnpm install", project_dir, &path)?;
+    install_js_tool(project_dir, &path, "pnpm")
+}
+
+/// Install project dependencies via Yarn.
+///
+/// Like pnpm, Yarn is a separate package manager — it is NOT bundled with
+/// Node. This function finds the managed Node so the correct Node version is
+/// on PATH, then delegates to [`install_js_tool`].
+fn install_yarn(project_dir: &Path, runtimes: &[CachedRuntime]) -> Result<()> {
+    let node = find_runtime(runtimes, "node")
+        .context("Node runtime not provisioned — cannot run yarn install")?;
+    let path = build_path(node)?;
+    install_js_tool(project_dir, &path, "yarn")
+}
+
+/// Install dependencies with a JS package manager no managed runtime bundles.
+///
+/// The tool is run directly first. When the shell reports "command not found"
+/// it is retried through `npx`, which does ship with the managed Node — so a
+/// machine that never installed pnpm/yarn globally still gets an install
+/// instead of exit code 127.
+fn install_js_tool(project_dir: &Path, path: &std::ffi::OsString, tool: &str) -> Result<()> {
+    // package.json `packageManager` is the version Corepack would honour, so
+    // prefer it over whatever `pnpm`/`yarn` happens to be on PATH.
+    let pinned = package_manager_version(project_dir, tool);
+    let candidates: Vec<String> = match &pinned {
+        Some(version) => vec![
+            format!("corepack {tool} install"),
+            format!("npx --yes {tool}@{version} install"),
+        ],
+        None => vec![
+            format!("{tool} install"),
+            format!("npx --yes {tool} install"),
+        ],
+    };
+
+    let mut command = candidates[0].clone();
+    for candidate in &candidates {
+        command = candidate.clone();
+        let status = run_shell_command(candidate, project_dir, path)?;
+        if status.success() {
+            return Ok(());
+        }
+        // A missing tool is recoverable; any other failure is real and should
+        // surface the manager's own error rather than trying a second command.
+        if !is_command_not_found(&status) {
+            break;
+        }
+    }
+    Err(anyhow::anyhow!(
+        "`{command}` failed in {} with exit code {}\n\
+         Hint: ensure {tool} is installed (npm install -g {tool}) or available via corepack.",
+        project_dir.display(),
+        -1
+    ))
+}
+
+/// The version pinned for `tool` by `package.json`'s `packageManager` field.
+///
+/// Returns `None` when the field is absent, names another manager, or contains
+/// anything but a semver-ish token — the value is interpolated into a shell
+/// command, so metacharacters must never pass.
+fn package_manager_version(project_dir: &Path, tool: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(project_dir.join("package.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let spec = manifest.get("packageManager")?.as_str()?;
+    let (name, version) = spec.split_once('@')?;
+    if name != tool {
+        return None;
+    }
+    // Yarn's `+sha512...` suffix is metadata, not part of the install version.
+    let version = version.split('+').next().unwrap_or(version);
+    let safe = !version.is_empty()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    safe.then(|| version.to_string())
+}
+
+/// Install a Python project's dependencies with a tool that is not a runx
+/// runtime (uv, poetry). The managed Python is put on PATH when available.
+fn install_python_tool(
+    project_dir: &Path,
+    runtimes: &[CachedRuntime],
+    tool: &str,
+    args: &str,
+) -> Result<()> {
+    let path = match find_runtime(runtimes, "python") {
+        Some(python) => build_path(python)?,
+        None => std::env::var_os("PATH").unwrap_or_default(),
+    };
+    let command = format!("{tool} {args}");
+    let status = run_shell_command(&command, project_dir, &path)?;
     if status.success() {
         Ok(())
     } else {
         Err(anyhow::anyhow!(
-            "`pnpm install` failed in {} with exit code {}\n\
-             Hint: ensure pnpm is installed (npm install -g pnpm) or available via corepack.",
+            "`{command}` failed in {} with exit code {}\n\
+             Hint: {tool} is not managed by runx. Install it first \
+             (`uv`: https://docs.astral.sh/uv/, `poetry`: https://python-poetry.org/).",
             project_dir.display(),
             status.code().unwrap_or(-1)
         ))
     }
 }
 
-/// Install project dependencies via Yarn.
-///
-/// Like pnpm, Yarn is a separate package manager — it is NOT bundled with Node.
-/// The user's system must have yarn installed. This function finds the managed
-/// Node runtime so the correct Node version is on PATH, then delegates to the system yarn.
-fn install_yarn(project_dir: &Path, runtimes: &[CachedRuntime]) -> Result<()> {
-    let node = find_runtime(runtimes, "node")
-        .context("Node runtime not provisioned — cannot run yarn install")?;
-    let path = build_path(node)?;
-    let status = run_shell_command("yarn install", project_dir, &path)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(anyhow::anyhow!(
-            "`yarn install` failed in {} with exit code {}\n\
-             Hint: ensure yarn is installed (npm install -g yarn) or via corepack.",
-            project_dir.display(),
-            status.code().unwrap_or(-1)
-        ))
-    }
+/// 127 is POSIX "command not found"; 9009 is cmd.exe's exit code for it.
+fn is_command_not_found(status: &std::process::ExitStatus) -> bool {
+    matches!(status.code(), Some(127) | Some(9009))
 }
 
 #[cfg(test)]
@@ -519,6 +701,59 @@ mod tests {
         let det = detect(dir.path()).expect("should detect python");
         assert_eq!(det.label, "pip (requirements.txt)");
         assert!(matches!(det.manager, DepManager::PythonRequirements { .. }));
+    }
+
+    #[test]
+    fn uv_lock_supersedes_pyproject_and_requirements() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("uv.lock"), "version = 1\n").unwrap();
+        fs::write(dir.path().join("pyproject.toml"), "[project]\n").unwrap();
+        fs::write(dir.path().join("requirements.txt"), "flask\n").unwrap();
+        let all = detect_all(dir.path());
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].label, "uv");
+        assert!(matches!(all[0].manager, DepManager::Uv { .. }));
+    }
+
+    #[test]
+    fn poetry_lock_supersedes_pyproject() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("poetry.lock"), "").unwrap();
+        fs::write(dir.path().join("pyproject.toml"), "[project]\n").unwrap();
+        let det = detect(dir.path()).unwrap();
+        assert_eq!(det.label, "poetry");
+        assert!(matches!(det.manager, DepManager::Poetry { .. }));
+    }
+
+    #[test]
+    fn package_manager_pin_is_read_and_sanitised() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = |spec: &str| {
+            fs::write(
+                dir.path().join("package.json"),
+                format!(r#"{{"packageManager":"{spec}"}}"#),
+            )
+            .unwrap();
+        };
+
+        package("pnpm@9.12.3");
+        assert_eq!(
+            package_manager_version(dir.path(), "pnpm").as_deref(),
+            Some("9.12.3")
+        );
+        assert_eq!(package_manager_version(dir.path(), "yarn"), None);
+
+        package("yarn@4.1.0+sha512.abc");
+        assert_eq!(
+            package_manager_version(dir.path(), "yarn").as_deref(),
+            Some("4.1.0")
+        );
+
+        package("pnpm@9.0.0; rm -rf /");
+        assert_eq!(package_manager_version(dir.path(), "pnpm"), None);
+
+        package("pnpm@");
+        assert_eq!(package_manager_version(dir.path(), "pnpm"), None);
     }
 
     #[test]

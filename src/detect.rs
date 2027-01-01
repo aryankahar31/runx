@@ -10,8 +10,8 @@
 //! **Python**
 //! 1. `.python-version`
 //! 2. `pyproject.toml` → `[project].requires-python`
-//! 3. `Pipfile` → `[requires].python_version` (a bare minor like `3.11`,
-//!    treated as an X-range resolving to the newest 3.11.x)
+//! 3. `Pipfile` → `[requires].python_full_version` before `python_version`
+//!    (a bare minor like `3.11` resolves to the newest 3.11.x)
 //!
 //! **Bun**
 //! 1. `.bun-version`
@@ -95,6 +95,7 @@ pub struct DetectionResult {
     pub bun: Option<Detected>,
     pub go: Option<Detected>,
     pub deno: Option<Detected>,
+    pub java: Option<Detected>,
     /// Shell commands inferred from `package.json` `scripts`, keyed by script
     /// name: `"npm run <script>"` for npm-style projects, `"bun run <script>"`
     /// for Bun-managed ones. Every script becomes a command so `runx test`
@@ -110,13 +111,14 @@ impl DetectionResult {
     /// doctor's project report, and the runtimes map all iterate it, so a new
     /// runtime slots into detection output by adding one tuple here (plus its
     /// detector fn and struct field).
-    pub fn slots(&self) -> [(&'static str, Option<&Detected>); 5] {
+    pub fn slots(&self) -> [(&'static str, Option<&Detected>); 6] {
         [
             ("node", self.node.as_ref()),
             ("python", self.python.as_ref()),
             ("bun", self.bun.as_ref()),
             ("go", self.go.as_ref()),
             ("deno", self.deno.as_ref()),
+            ("java", self.java.as_ref()),
         ]
     }
 
@@ -152,6 +154,7 @@ pub fn detect_runtimes(dir: &Path) -> DetectionResult {
         bun: detect_bun(dir),
         go: detect_go(dir),
         deno: detect_deno(dir),
+        java: detect_java(dir),
         inferred_commands: infer_commands(dir),
     }
 }
@@ -194,7 +197,7 @@ fn detect_python(dir: &Path) -> Option<Detected> {
         return Some(found);
     }
 
-    // Priority 3: Pipfile [requires].python_version
+    // Priority 3: Pipfile [requires]
     detect_python_from_pipfile(dir)
 }
 
@@ -212,15 +215,47 @@ fn detect_python_from_pyproject(dir: &Path) -> Option<Detected> {
 fn detect_python_from_pipfile(dir: &Path) -> Option<Detected> {
     let raw = read_file_to_string_lossy(&dir.join("Pipfile"))?;
     let doc: toml::Value = toml::from_str(&raw).ok()?;
-    // A Pipfile records a bare minor ("3.11"), which the requirement parser
-    // treats as an X-range — the same "newest 3.11.x" behaviour pipenv users
-    // expect from the field.
-    let version = doc
-        .get("requires")
-        .and_then(|requires| requires.get("python_version"))
-        .and_then(|value| value.as_str())?;
+    let requires = doc.get("requires")?;
+    if let Some(full) = requires.get("python_full_version").and_then(|v| v.as_str()) {
+        return Some(record_hint(full, "Pipfile (python_full_version)"));
+    }
 
+    // A bare minor like "3.11" resolves to the newest 3.11.x release.
+    let version = requires.get("python_version")?.as_str()?;
     Some(record_hint(version, "Pipfile (python_version)"))
+}
+
+// ── Java detection ────────────────────────────────────────────────────────────
+
+/// Java version hints from the files jenv and SDKMAN already use.
+///
+/// Adoptium release names carry a build suffix (`21.0.5+11`) and SDKMAN appends
+/// a vendor (`21.0.5-tem`); both are stripped to the three-part version runx
+/// pins. Java 8's `1.8.0_432` scheme is reported as unresolvable rather than
+/// guessed.
+fn detect_java(dir: &Path) -> Option<Detected> {
+    if let Some(raw) = read_plain_version_file(dir, ".java-version") {
+        return Some(record_hint(&java_requirement(&raw), ".java-version"));
+    }
+
+    let raw = read_file_to_string_lossy(&dir.join(".sdkmanrc"))?;
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("java=") {
+            return Some(record_hint(&java_requirement(value), ".sdkmanrc (java)"));
+        }
+    }
+    None
+}
+
+/// `21.0.5+11` / `21.0.5-tem` -> `21.0.5`; bare `21` stays a range.
+fn java_requirement(raw: &str) -> String {
+    raw.trim()
+        .split(['+', '-'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 // ── Bun detection ─────────────────────────────────────────────────────────────
@@ -355,9 +390,25 @@ fn infer_commands(dir: &Path) -> BTreeMap<String, String> {
 
     scripts
         .iter()
-        .filter(|(_, value)| value.is_string())
-        .map(|(name, _)| (name.clone(), format!("{runner} run {name}")))
+        .filter(|(name, value)| !name.trim().is_empty() && value.is_string())
+        .map(|(name, _)| (name.clone(), format!("{runner} run {}", shell_arg(name))))
         .collect()
+}
+
+/// Quote a script name when it contains whitespace or shell metacharacters so
+/// the inferred `<runner> run <script>` command remains a single argument.
+fn shell_arg(name: &str) -> String {
+    let is_safe = !name.is_empty()
+        && name.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.' | '/' | '@' | '+')
+        });
+    if is_safe {
+        name.to_string()
+    } else if cfg!(windows) {
+        format!("\"{}\"", name.replace('"', "\\\""))
+    } else {
+        format!("'{}'", name.replace('\'', "'\\''"))
+    }
 }
 
 /// True when the project's package manager is Bun: a Bun lockfile exists, or
@@ -683,11 +734,69 @@ mod tests {
     }
 
     #[test]
+    fn pipfile_full_version_is_an_exact_pin_and_wins_over_minor() {
+        for minor in ["", "python_version = '3.10'\n"] {
+            let dir = tmp();
+            fs::write(
+                dir.path().join("Pipfile"),
+                format!("[requires]\n{minor}python_full_version = '3.11.9'\n"),
+            )
+            .unwrap();
+
+            let result = detect_runtimes(dir.path());
+            let python = python_of(&result);
+            assert_eq!(python.requirement, "3.11.9");
+            assert_eq!(python.source, "Pipfile (python_full_version)");
+            assert!(!python.is_range);
+        }
+    }
+
+    #[test]
+    fn pipfile_invalid_full_version_is_reported_instead_of_using_minor() {
+        let dir = tmp();
+        fs::write(
+            dir.path().join("Pipfile"),
+            "[requires]\npython_full_version = 'invalid'\npython_version = '3.11'\n",
+        )
+        .unwrap();
+
+        let Some(Detected::Unresolvable {
+            requirement,
+            source,
+            ..
+        }) = detect_runtimes(dir.path()).python
+        else {
+            panic!("expected an unresolvable Python hint");
+        };
+        assert_eq!(requirement, "invalid");
+        assert_eq!(source, "Pipfile (python_full_version)");
+    }
+
+    #[test]
+    fn pipfile_invalid_full_pin_keeps_its_source_alongside_valid_node() {
+        let dir = tmp();
+        fs::write(dir.path().join(".nvmrc"), "20.11.0").unwrap();
+        fs::write(
+            dir.path().join("Pipfile"),
+            "[requires]\npython_full_version = 'invalid'\npython_version = '3.11'\n",
+        )
+        .unwrap();
+
+        let result = detect_runtimes(dir.path());
+        let runtimes = detected_runtimes_map(&result);
+        assert_eq!(runtimes["node"], "20.11.0");
+        assert!(!runtimes.contains_key("python"));
+        let hints = result.unresolvable();
+        assert_eq!(hints.len(), 1);
+        assert!(hints[0].contains("python `invalid` (from Pipfile (python_full_version))"));
+    }
+
+    #[test]
     fn pipfile_loses_to_pyproject_and_python_version() {
         let dir = tmp();
         fs::write(
             dir.path().join("Pipfile"),
-            "[requires]\npython_version = \"3.9\"\n",
+            "[requires]\npython_full_version = \"3.9.8\"\n",
         )
         .unwrap();
         fs::write(
@@ -698,6 +807,16 @@ mod tests {
 
         let result = detect_runtimes(dir.path());
         assert_eq!(python_of(&result).requirement, ">=3.12");
+        assert_eq!(
+            python_of(&result).source,
+            "pyproject.toml (requires-python)"
+        );
+
+        fs::remove_file(dir.path().join("pyproject.toml")).unwrap();
+        fs::write(dir.path().join(".python-version"), "3.12.1").unwrap();
+        let result = detect_runtimes(dir.path());
+        assert_eq!(python_of(&result).requirement, "3.12.1");
+        assert_eq!(python_of(&result).source, ".python-version");
     }
 
     /// A Pipfile without the [requires] section is not a Python hint at all.
@@ -1363,6 +1482,51 @@ mod tests {
         let map = detected_runtimes_map(&detect_runtimes(dir.path()));
         assert_eq!(map.get("node").map(String::as_str), Some(">=20"));
         assert_eq!(map.get("python").map(String::as_str), Some("3.11.7"));
+    }
+
+    /// Java hints come from jenv/SDKMAN files; vendor and build suffixes are
+    /// stripped so the requirement is a normal version or range.
+    #[test]
+    fn java_version_files_are_detected_and_normalized() {
+        let dir = tmp();
+        fs::write(dir.path().join(".java-version"), "21.0.5+11\n").unwrap();
+        let detected = detect_runtimes(dir.path());
+        assert_eq!(
+            detected
+                .java
+                .as_ref()
+                .and_then(|d| d.found())
+                .map(|r| r.requirement.as_str()),
+            Some("21.0.5")
+        );
+
+        let dir = tmp();
+        fs::write(dir.path().join(".sdkmanrc"), "java=17.0.13-tem\n").unwrap();
+        let detected = detect_runtimes(dir.path());
+        assert_eq!(
+            detected
+                .java
+                .as_ref()
+                .and_then(|d| d.found())
+                .map(|r| r.requirement.as_str()),
+            Some("17.0.13")
+        );
+    }
+
+    #[test]
+    fn java_version_file_beats_sdkmanrc() {
+        let dir = tmp();
+        fs::write(dir.path().join(".java-version"), "21\n").unwrap();
+        fs::write(dir.path().join(".sdkmanrc"), "java=17.0.13-tem\n").unwrap();
+        let detected = detect_runtimes(dir.path());
+        assert_eq!(
+            detected
+                .java
+                .as_ref()
+                .and_then(|d| d.found())
+                .map(|r| r.requirement.as_str()),
+            Some("21")
+        );
     }
 
     /// Bun and Go requirements reach the runtimes map like any other tool.

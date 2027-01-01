@@ -1,7 +1,7 @@
 use crate::detect;
 use crate::error::UserError;
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -10,10 +10,14 @@ use std::{
 
 pub const CONFIG_FILE: &str = "runx.toml";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RunxConfig {
     #[serde(default)]
     pub runtimes: BTreeMap<String, String>,
+    /// `[run]` is optional: a project may only need `runx install`/`runx lock`,
+    /// which need runtimes but no commands. Dispatch rejects an empty map with
+    /// a message that names the missing section.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub run: BTreeMap<String, String>,
 }
 
@@ -52,7 +56,13 @@ impl RunxConfig {
     /// Named `parse_toml` rather than `from_str` so it is not mistaken for
     /// `std::str::FromStr::from_str` (clippy::should_implement_trait).
     pub fn parse_toml(raw: &str) -> Result<Self> {
-        let config: Self = toml::from_str(raw)?;
+        let config: Self = toml::from_str(raw).map_err(|err| {
+            if let Some(hint) = unquoted_key_hint(raw, &err) {
+                UserError::new(format!("{err}\n{hint}")).into()
+            } else {
+                anyhow::Error::from(err)
+            }
+        })?;
         config.validate()?;
         Ok(config)
     }
@@ -85,12 +95,6 @@ impl RunxConfig {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.run.is_empty() {
-            return Err(
-                UserError::new("runx.toml must contain at least one command under [run].").into(),
-            );
-        }
-
         for (tool, version) in &self.runtimes {
             if tool.trim().is_empty() || version.trim().is_empty() {
                 return Err(UserError::new("Runtime names and versions cannot be empty.").into());
@@ -158,6 +162,8 @@ pub fn find_project_dir(start: &Path) -> Option<PathBuf> {
             ".bun-version",
             ".dvmrc",
             ".deno-version",
+            ".java-version",
+            ".sdkmanrc",
             "package.json",
             "pyproject.toml",
             "Pipfile",
@@ -189,6 +195,19 @@ pub fn find_project_dir(start: &Path) -> Option<PathBuf> {
 ///
 /// Note: auto-detection never writes a file; only `runx init` does that.
 pub fn load_or_detect(dir: &Path) -> Result<ResolvedConfig> {
+    load_or_detect_impl(dir, true)
+}
+
+/// Like [`load_or_detect`], but for commands that only need runtimes.
+///
+/// `runx install` and `runx lock` have no use for `[run]`, so a Go or Python
+/// project whose scripts cannot be inferred is a valid input rather than an
+/// error.
+pub fn load_or_detect_runtimes_only(dir: &Path) -> Result<ResolvedConfig> {
+    load_or_detect_impl(dir, false)
+}
+
+fn load_or_detect_impl(dir: &Path, require_commands: bool) -> Result<ResolvedConfig> {
     let toml_path = dir.join(CONFIG_FILE);
 
     // ── Branch 1: runx.toml present ──────────────────────────────────────────
@@ -252,7 +271,7 @@ pub fn load_or_detect(dir: &Path) -> Result<ResolvedConfig> {
     // separate problems: a project can have valid runtime requirements and no
     // package.json scripts at all. Every script becomes a command (keyed by
     // script name), so `runx test` works without a runx.toml.
-    if detected.inferred_commands.is_empty() {
+    if require_commands && detected.inferred_commands.is_empty() {
         let detected_block = if detection_lines.is_empty() {
             String::new()
         } else {
@@ -299,9 +318,155 @@ build = "npm run build"
 "#
 }
 
+/// The starter config `runx init` writes for `dir`: the runtimes the project
+/// already declares and the commands its package.json already implies.
+///
+/// The fixed [`starter_config`] names node and npm in a Python-only project,
+/// which then fails `runx install` — the generated file has to describe the
+/// directory it lands in. Falls back to the fixed starter when nothing is
+/// detected, so an empty directory still gets a runnable example.
+pub fn starter_config_for(dir: &Path) -> String {
+    let detected = detect::detect_runtimes(dir);
+    let mut runtimes = detect::detected_runtimes_map(&detected);
+    let commands = detected.inferred_commands;
+
+    if runtimes.is_empty() && commands.is_empty() {
+        return starter_config().to_string();
+    }
+    // Scripts with no version hint still need a runtime to run them.
+    if runtimes.is_empty() {
+        runtimes.insert("node".to_string(), "20.11.0".to_string());
+    }
+
+    let config = RunxConfig {
+        runtimes,
+        run: commands,
+    };
+    render_toml(&config)
+}
+
+/// Emit `runx.toml` with basic-string values (`"..."`) and keys quoted as
+/// basic strings whenever a key does not strictly match `^[A-Za-z0-9_-]+$`.
+///
+/// Using basic strings instead of `toml::to_string`'s automatic single-quote /
+/// multiline-triple-quote selection guarantees double-quoted `"..."` keys and
+/// values with `\"` and `\\` escaping.
+fn render_toml(config: &RunxConfig) -> String {
+    let mut out = String::from("[runtimes]\n");
+    for (tool, requirement) in &config.runtimes {
+        out.push_str(&format!(
+            "{} = {}\n",
+            toml_key(tool),
+            toml_basic_string(requirement)
+        ));
+    }
+    if !config.run.is_empty() {
+        out.push_str("\n[run]\n");
+        for (key, command) in &config.run {
+            out.push_str(&format!(
+                "{} = {}\n",
+                toml_key(key),
+                toml_basic_string(command)
+            ));
+        }
+    }
+    out
+}
+
+/// Format a TOML key: bare if non-empty and composed only of `A-Za-z0-9_-`,
+/// otherwise a properly escaped basic string.
+fn toml_key(key: &str) -> String {
+    let is_bare = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if is_bare {
+        key.to_string()
+    } else {
+        toml_basic_string(key)
+    }
+}
+
+/// Format a value as an escaped TOML basic string (`"..."`), escaping `\`, `"`,
+/// and control characters per the TOML 1.0 specification.
+fn toml_basic_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{0008}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Detect when a TOML parse error was likely caused by an unquoted key
+/// containing `:` or `.` (or when a dotted key like `a.b = "..."` created a
+/// sub-table where `[run]` expects a string), and return an actionable hint.
+fn unquoted_key_hint(raw: &str, err: &toml::de::Error) -> Option<String> {
+    let msg = err.message();
+    // Dotted unquoted keys (`a.b = "npm run a.b"`) are valid TOML syntax for a
+    // nested table `{ a = { b = "..." } }`, which fails deserialization into
+    // `BTreeMap<String, String>` with "invalid type: map, expected a string".
+    let is_dotted_table_err =
+        msg.contains("invalid type: map") && msg.contains("expected a string");
+    let is_key_syntax_err = msg.contains("expected `.`, `=`") || msg.contains("invalid key");
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+            continue;
+        }
+        if let Some((lhs, rhs)) = trimmed.split_once('=') {
+            let key = lhs.trim();
+            if !key.is_empty()
+                && !key.starts_with('"')
+                && !key.starts_with('\'')
+                && (key.contains(':') || key.contains('.'))
+            {
+                let value = rhs.trim();
+                let example_val = if value.starts_with('"') || value.starts_with('\'') {
+                    value
+                } else {
+                    "\"...\""
+                };
+                return Some(format!(
+                    "Hint: keys containing ':' or '.' must be quoted, e.g. {} = {example_val}",
+                    toml_basic_string(key)
+                ));
+            }
+        }
+    }
+
+    if is_dotted_table_err || is_key_syntax_err {
+        return Some(
+            "Hint: keys containing ':' or '.' must be quoted, e.g. \"test:rules\" = \"...\""
+                .to_string(),
+        );
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{find_project_dir, load_or_detect, RunxConfig, CONFIG_FILE};
+    use super::{
+        find_project_dir, load_or_detect, load_or_detect_runtimes_only, starter_config,
+        starter_config_for, RunxConfig, CONFIG_FILE,
+    };
+    use crate::detect;
     use std::fs;
     use tempfile::TempDir;
 
@@ -624,6 +789,76 @@ test = "npm test"
         );
     }
 
+    /// `runx install` and `runx lock` need runtimes, not commands: the project
+    /// that fails `runx dev` above loads cleanly when commands are optional.
+    #[test]
+    fn runtimes_only_load_tolerates_missing_commands() {
+        let dir = tmp();
+        fs::write(dir.path().join("go.mod"), "module m\n\ngo 1.22.5\n").unwrap();
+
+        load_or_detect(dir.path()).expect_err("run paths still demand a command");
+
+        let resolved =
+            load_or_detect_runtimes_only(dir.path()).expect("install must not need commands");
+        assert_eq!(resolved.inner.runtimes["go"], "1.22.5");
+        assert!(resolved.inner.run.is_empty());
+    }
+
+    /// `[run]` is optional: a config that only pins runtimes is valid for
+    /// install/lock, and run dispatch reports the missing section by name.
+    #[test]
+    fn toml_without_a_run_section_parses() {
+        let config =
+            RunxConfig::parse_toml("[runtimes]\nnode = \"20.11.0\"\n").expect("run is optional");
+        assert_eq!(config.runtimes["node"], "20.11.0");
+        assert!(config.run.is_empty());
+    }
+
+    /// `runx init` describes the project it lands in: Python runtimes from
+    /// `.python-version`, not the node/npm default that made `runx install`
+    /// fail on a Python-only directory.
+    #[test]
+    fn starter_config_describes_a_python_only_project() {
+        let dir = tmp();
+        fs::write(dir.path().join(".python-version"), "3.11.7\n").unwrap();
+
+        let starter = starter_config_for(dir.path());
+        assert!(starter.contains("python = \"3.11.7\""), "{starter}");
+        assert!(
+            !starter.contains("npm run"),
+            "a Python project must not get npm commands: {starter}"
+        );
+    }
+
+    /// Detected requirements and inferred scripts land in the starter, and the
+    /// generated document still parses as a runx config.
+    #[test]
+    fn starter_config_carries_detected_runtimes_and_commands() {
+        let dir = tmp();
+        fs::write(dir.path().join(".nvmrc"), "20.11.0\n").unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts": {"dev": "node server.js"}}"#,
+        )
+        .unwrap();
+
+        let starter = starter_config_for(dir.path());
+        assert!(starter.contains("node = \"20.11.0\""), "{starter}");
+        assert!(starter.contains("dev = \"npm run dev\""), "{starter}");
+
+        let parsed = RunxConfig::parse_toml(&starter).expect("starter must parse");
+        assert_eq!(parsed.runtimes["node"], "20.11.0");
+        assert_eq!(parsed.run["dev"], "npm run dev");
+    }
+
+    /// Nothing detected → the fixed starter, so an empty directory still gets
+    /// a runnable example.
+    #[test]
+    fn starter_config_falls_back_when_nothing_is_detected() {
+        let dir = tmp();
+        assert_eq!(starter_config_for(dir.path()), starter_config());
+    }
+
     /// `bun.lock` marks a project root even when nothing else does.
     #[test]
     fn bun_lock_marks_a_project_root() {
@@ -659,5 +894,104 @@ test = "npm test"
         let resolved = load_or_detect(dir.path()).expect("should load");
         assert_eq!(resolved.inner.runtimes["bun"], "1.3.14");
         assert!(resolved.detection_lines.is_empty());
+    }
+
+    /// Regression test for #73: script names with colons, dots, slashes, `@`,
+    /// spaces, quotes, backslashes, leading digits, or unicode must be quoted in
+    /// the generated `runx.toml` and round-trip cleanly through
+    /// `RunxConfig::parse_toml`.
+    #[test]
+    fn starter_config_quotes_special_script_keys_and_round_trips() {
+        let dir = tmp();
+        fs::write(dir.path().join(".nvmrc"), "20.11.0\n").unwrap();
+        let pkg = serde_json::json!({
+            "scripts": {
+                "dev": "vite",
+                "test:rules": "vitest rules",
+                "test:watch": "vitest --watch",
+                "worker:typecheck": "tsc -p tsconfig.worker.json",
+                "a.b": "echo dotted",
+                "pkg/build": "echo slash",
+                "@scope/check": "echo at-slash",
+                "has space": "echo spaced",
+                "we\"ird": "echo quoted",
+                "back\\slash": "echo backslash",
+                "123start": "echo digit",
+                "ünï": "echo unicode",
+                "": "echo empty-skipped"
+            }
+        });
+        fs::write(
+            dir.path().join("package.json"),
+            serde_json::to_string_pretty(&pkg).unwrap(),
+        )
+        .unwrap();
+
+        let expected = detect::detect_runtimes(dir.path()).inferred_commands;
+        assert!(
+            !expected.contains_key(""),
+            "empty script names must be skipped"
+        );
+        for key in [
+            "dev",
+            "test:rules",
+            "test:watch",
+            "worker:typecheck",
+            "a.b",
+            "pkg/build",
+            "@scope/check",
+            "has space",
+            "we\"ird",
+            "back\\slash",
+            "123start",
+            "ünï",
+        ] {
+            assert!(expected.contains_key(key), "missing inferred key {key:?}");
+        }
+
+        let generated = starter_config_for(dir.path());
+        for quoted in [
+            "\"test:rules\"",
+            "\"a.b\"",
+            "\"pkg/build\"",
+            "\"@scope/check\"",
+            "\"has space\"",
+            "\"we\\\"ird\"",
+            "\"back\\\\slash\"",
+        ] {
+            assert!(
+                generated.contains(quoted),
+                "expected quoted key {quoted} in generated TOML:\n{generated}"
+            );
+        }
+
+        let parsed = RunxConfig::parse_toml(&generated)
+            .unwrap_or_else(|err| panic!("generated config failed to parse: {err}\n{generated}"));
+
+        assert_eq!(parsed.runtimes["node"], "20.11.0");
+        assert_eq!(parsed.run, expected);
+    }
+
+    /// Hand-written `runx.toml` files with unquoted `:` or `.` keys get a clear
+    /// quoting hint in the parse error message.
+    #[test]
+    fn parse_toml_hints_when_special_keys_are_unquoted() {
+        let colon_raw =
+            "[runtimes]\nnode = \"20.11.0\"\n\n[run]\ntest:rules = \"npm run test:rules\"\n";
+        let err = RunxConfig::parse_toml(colon_raw).expect_err("unquoted colon key must fail");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("keys containing ':' or '.' must be quoted")
+                && msg.contains("\"test:rules\""),
+            "expected colon key hint, got:\n{msg}"
+        );
+
+        let dot_raw = "[runtimes]\nnode = \"20.11.0\"\n\n[run]\na.b = \"npm run a.b\"\n";
+        let err = RunxConfig::parse_toml(dot_raw).expect_err("unquoted dotted key must fail");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("keys containing ':' or '.' must be quoted") && msg.contains("\"a.b\""),
+            "expected dotted key hint, got:\n{msg}"
+        );
     }
 }

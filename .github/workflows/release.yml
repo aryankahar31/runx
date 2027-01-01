@@ -54,6 +54,27 @@ jobs:
 
             core.info(`Found successful CI run: ${successfulRun.html_url}`);
 
+      # Nothing previously cross-checked the tag against the manifest. A v0.7.3
+      # tag on a 0.7.2 Cargo.toml would publish signed binaries that report the
+      # wrong version, and `runx self update` would keep offering an "update"
+      # the user already has. Archive names are version-agnostic, so the
+      # mismatch would not be visible in the release assets.
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify the tag matches Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          manifest="$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          echo "tag=$tag manifest=$manifest"
+          if [ "$tag" != "$manifest" ]; then
+            echo "::error::Tag v$tag does not match Cargo.toml version $manifest." >&2
+            exit 1
+          fi
+
   build:
     name: Build ${{ matrix.artifact }}
     needs: verify-ci
@@ -102,7 +123,9 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        # `--locked` so the published, signed binaries are built from exactly
+        # the audited Cargo.lock rather than whatever cargo resolves at tag time.
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package tar.gz asset
         if: matrix.archive == 'tar'
@@ -134,7 +157,7 @@ jobs:
         shell: pwsh
         run: |
           $hash = (Get-FileHash "dist\${{ matrix.artifact }}" -Algorithm SHA256).Hash.ToLower()
-          "$hash  ${{ matrix.artifact }}" | Out-File -Encoding ascii "dist\${{ matrix.artifact }}.sha256"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist\${{ matrix.artifact }}.sha256"), "$hash  ${{ matrix.artifact }}`n", [System.Text.UTF8Encoding]::new($false))
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
@@ -178,6 +201,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Download packaged assets
         uses: actions/download-artifact@v4
         with:
@@ -189,8 +215,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          # Combine all individual .sha256 files into one SHA256SUMS file
-          cat *.sha256 | sort > SHA256SUMS
+          # Combine all individual .sha256 files into one LF-only SHA256SUMS file
+          cat *.sha256 | tr -d '\r' | sort > SHA256SUMS
+          if grep -q $'\r' SHA256SUMS; then
+            echo "::error::SHA256SUMS contains CRLF line endings" >&2
+            exit 1
+          fi
           echo "--- SHA256SUMS ---"
           cat SHA256SUMS
 
@@ -213,3 +243,19 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+      # Render the packaging templates with this release's version and real
+      # archive digests, so publishing a tap/manifest is copy-paste rather
+      # than manual checksum hunting. Nix hashes still need `nix build`.
+      - name: Render package manifests
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          packaging/render.sh "$version" dist packaging-rendered
+
+      - name: Upload rendered package manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-rendered
+          path: packaging-rendered
+          if-no-files-found: error

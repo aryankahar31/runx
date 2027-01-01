@@ -2,6 +2,7 @@
 // modules without duplicating code.  The binary entry point remains `main.rs`.
 
 pub mod cache;
+pub mod cli_cache;
 pub mod config;
 pub mod dep;
 pub mod detect;
@@ -12,6 +13,7 @@ pub mod extractor;
 pub mod flags;
 pub mod http;
 pub mod lock;
+pub mod readiness;
 pub mod registry;
 pub mod runtime;
 pub mod self_update;
