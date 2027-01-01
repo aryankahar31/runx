@@ -16,7 +16,8 @@ compare view or commit.
 ### Fixed
 
 - `runx --locked <key>` now suggests `runx run <key> --locked`, just as
-  `runx <key> --locked` already does.
+  `runx <key> --locked` already does. Both hints now quote keys containing
+  whitespace or quotes, e.g. `runx run "two words" --locked`.
 - `runx which` now checks only the requested tool's installation records when
   matching a range, avoiding a full size scan of the runtime cache.
 

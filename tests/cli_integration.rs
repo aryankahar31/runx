@@ -2718,6 +2718,40 @@ fn missing_deps_no_lockfile_falls_back_to_npm() {
 }
 
 #[test]
+fn locked_hints_keep_the_command_key_as_one_argument() {
+    let dir = tmp();
+    write_config(
+        dir.path(),
+        r#"dev = "echo MARKER_DEV"
+"two words" = "echo MARKER_SPACE"
+'say "hi"' = "echo MARKER_QUOTE"
+"don't" = "echo MARKER_APOSTROPHE"
+"#,
+    );
+
+    for (key, shown, marker) in [
+        ("dev", "dev", "MARKER_DEV"),
+        ("two words", r#""two words""#, "MARKER_SPACE"),
+        (r#"say "hi""#, r#""say \"hi\"""#, "MARKER_QUOTE"),
+        ("don't", r#""don't""#, "MARKER_APOSTROPHE"),
+    ] {
+        let hint = format!("`runx run {shown} --locked`");
+        for (args, code) in [(["--locked", key], 2), ([key, "--locked"], 1)] {
+            let output = runx(dir.path(), &args);
+            let stderr = stderr_of(&output);
+            assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert!(!stderr.contains(marker), "{args:?}: {stderr}");
+            assert!(stderr.contains(&hint), "{args:?}: {stderr}");
+        }
+
+        let output = runx(dir.path(), &["run", key, "--locked"]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert!(stdout_of(&output).contains(marker), "{key}");
+    }
+}
+
+#[test]
 fn locked_before_the_key_suggests_the_explicit_run_form() {
     let dir = tmp();
     write_config(dir.path(), "dev = \"echo should-not-run\"\n");

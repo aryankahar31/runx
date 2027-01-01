@@ -232,7 +232,22 @@ enum CacheAction {
 }
 
 fn locked_hint(key: &str) -> String {
-    format!("`--locked` needs the explicit form: `runx run {key} --locked`")
+    let mut hint = String::from("`--locked` needs the explicit form: `runx run ");
+    if key.contains(char::is_whitespace) || key.contains(['\'', '"']) {
+        hint.push('"');
+        for ch in key.chars() {
+            // These characters still have special meaning inside shell double quotes.
+            if matches!(ch, '"' | '\\' | '$' | '`') {
+                hint.push('\\');
+            }
+            hint.push(ch);
+        }
+        hint.push('"');
+    } else {
+        hint.push_str(key);
+    }
+    hint.push_str(" --locked`");
+    hint
 }
 
 // Clap rejects a leading --locked before dispatch_external can see the key.
