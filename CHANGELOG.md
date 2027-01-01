@@ -8,6 +8,11 @@ compare view or commit.
 
 ## Unreleased
 
+### Added
+
+- `runx doctor` now suggests `[runtimes]` when `runx.toml` contains only the
+  singular `[runtime]` table for runtime pins (#104).
+
 ## v0.7.4 — 2027-01-01
 
 Community maintenance and ergonomics release featuring 10 merged external PRs
@@ -55,9 +60,9 @@ No breaking changes to the CLI, `runx.toml`, or `runx.lock` formats.
 
 ### Known Issues
 
-- `runx cache clean` / `runx cache prune --dry-run` may still remove stale
-  `.staging-*` directories during previews when no installed runtimes qualify
-  (#102; fix in progress in draft PR #110 by @kehangzhang).
+- `runx cache clean` / `runx cache prune` (without `--yes`) may still remove
+  stale `.staging-*` directories during default previews when no installed
+  runtimes qualify (#102; fix in progress in draft PR #110 by @kehangzhang).
 
 ## v0.7.3 — 2026-12-29
 

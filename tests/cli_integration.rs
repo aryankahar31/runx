@@ -1462,6 +1462,46 @@ fn doctor_json_without_a_cache_keeps_stderr_empty() {
 }
 
 #[test]
+fn doctor_warns_only_for_a_singular_top_level_runtime_table() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let config = dir.path().join("runx.toml");
+    let singular = "[runtime]\nnode = \"20.11.0\"\n[run]\ndev = \"echo OK\"\n";
+    for (raw, expected) in [
+        (singular, true),
+        ("[runtimes]\nnode = \"20.11.0\"\n", false),
+        ("[runtime]\nnode = \"20.11.0\"\n[runtimes]\n", false),
+        ("# [runtime]\n[run]\nruntime = \"echo OK\"\n", false),
+        ("runtime = \"node\"\n[run]\ndev = \"echo OK\"\n", false),
+    ] {
+        fs::write(&config, raw).unwrap();
+        let human = runx_with_home(dir.path(), &home, &["doctor"]);
+        assert_eq!(human.status.code(), Some(0), "{raw}: {}", stderr_of(&human));
+        let advice = "Did you mean [runtimes] instead of [runtime]?";
+        assert_eq!(stdout_of(&human).contains(advice), expected, "{raw}");
+
+        let json = runx_with_home(dir.path(), &home, &["--json", "doctor"]);
+        assert_eq!(json.status.code(), Some(0), "{raw}: {}", stderr_of(&json));
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(report["healthy"], true);
+        let notes = report["notes"].as_array().unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .any(|note| note.as_str().is_some_and(|s| s.contains(advice))),
+            expected,
+            "{raw}"
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), raw);
+    }
+    fs::write(&config, singular).unwrap();
+    let output = runx_with_home(dir.path(), &home, &["dev"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_of(&output).lines().last(), Some("OK"));
+    assert!(!stdout_of(&output).contains("Did you mean [runtimes]"));
+}
+
+#[test]
 fn doctor_healthy_cache_exits_zero() {
     let dir = tmp();
     let home = dir.path().join("home");
