@@ -17,6 +17,8 @@ compare view or commit.
 
 - `runx --locked <key>` now suggests `runx run <key> --locked`, just as
   `runx <key> --locked` already does.
+- `runx which` now checks only the requested tool's installation records when
+  matching a range, avoiding a full size scan of the runtime cache.
 
 ## v0.7.3 — 2026-12-29
 
