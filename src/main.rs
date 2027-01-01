@@ -231,23 +231,68 @@ enum CacheAction {
     Dir,
 }
 
-fn locked_hint(key: &str) -> String {
-    let mut hint = String::from("`--locked` needs the explicit form: `runx run ");
-    if key.contains(char::is_whitespace) || key.contains(['\'', '"']) {
-        hint.push('"');
-        for ch in key.chars() {
-            // These characters still have special meaning inside shell double quotes.
-            if matches!(ch, '"' | '\\' | '$' | '`') {
-                hint.push('\\');
-            }
-            hint.push(ch);
-        }
-        hint.push('"');
+/// True when `key` matches `[A-Za-z0-9._:/@-]+` and contains no shell
+/// metacharacters that require quoting in a suggested command.
+fn is_safe_bare_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-')
+        })
+}
+
+/// Format a `[run]` key for POSIX shells (`sh`, `bash`, `zsh`).
+///
+/// Safe bare keys remain unquoted; everything else is wrapped in single quotes
+/// with embedded `'` escaped as `'\''`, leaving `$`, backticks, `\`, `;`, `|`,
+/// `&`, whitespace, and `"` completely inert.
+#[cfg(any(not(windows), test))]
+fn quote_hint_key_posix(key: &str) -> String {
+    if is_safe_bare_key(key) {
+        key.to_string()
     } else {
-        hint.push_str(key);
+        format!("'{}'", key.replace('\'', "'\\''"))
     }
-    hint.push_str(" --locked`");
-    hint
+}
+
+/// Format a `[run]` key for Windows PowerShell (`pwsh` / `powershell`).
+///
+/// Safe bare keys remain unquoted unless they start with `@` (PowerShell's
+/// splatting operator). Everything else uses PowerShell verbatim single-quoted
+/// strings (`'...'` with embedded `'` doubled as `''`), matching `install.ps1`
+/// and `runx completions powershell`, so `$`, `$(...)`, backticks, `;`, `|`,
+/// `&`, `\`, `%`, whitespace, and `"` are all inert when pasted into
+/// PowerShell.
+///
+/// Platform notes:
+/// - `cmd.exe` does not treat `'` as a quote delimiter; `cmd.exe` requires
+///   double-quote syntax (`"..."` with `""` for embedded `"`).
+/// - Legacy Windows PowerShell 5.1 strips unescaped `"` when serializing
+///   arguments for native executables unless `PSNativeCommandArgumentPassing`
+///   (the default since PowerShell 7.3) is enabled.
+#[cfg(any(windows, test))]
+fn quote_hint_key_windows(key: &str) -> String {
+    if is_safe_bare_key(key) && !key.starts_with('@') {
+        key.to_string()
+    } else {
+        format!("'{}'", key.replace('\'', "''"))
+    }
+}
+
+#[cfg(not(windows))]
+fn quote_hint_key(key: &str) -> String {
+    quote_hint_key_posix(key)
+}
+
+#[cfg(windows)]
+fn quote_hint_key(key: &str) -> String {
+    quote_hint_key_windows(key)
+}
+
+fn locked_hint(key: &str) -> String {
+    format!(
+        "`--locked` needs the explicit form: `runx run {} --locked`",
+        quote_hint_key(key)
+    )
 }
 
 // Clap rejects a leading --locked before dispatch_external can see the key.
@@ -1866,4 +1911,124 @@ fn lock_command() -> Result<()> {
         lock::lock_path(&project_dir).display()
     ));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_bare_key_allowlist_accepts_normal_keys_and_rejects_metacharacters() {
+        for safe in [
+            "dev",
+            "test",
+            "build:prod",
+            "lint_all",
+            "ci/linux",
+            "release-1.0.0",
+            "pkg@1.0",
+            "@scope/build",
+        ] {
+            assert!(
+                is_safe_bare_key(safe),
+                "expected {safe:?} to be allowlisted"
+            );
+        }
+
+        for unsafe_key in [
+            "",
+            "two words",
+            "tab\tkey",
+            "semi;echo_PWN",
+            "dollar$HOME",
+            "sub$(echo_HI)",
+            "tick`id`",
+            r"back\slash",
+            "pipe|cmd",
+            "amp&cmd",
+            r#"say "hi""#,
+            "don't",
+            "glob*",
+            "quest?",
+            "env%TEMP%",
+            "bang!key",
+            "tilde~key",
+            "unicode_é",
+        ] {
+            assert!(
+                !is_safe_bare_key(unsafe_key),
+                "expected {unsafe_key:?} to require quoting"
+            );
+        }
+    }
+
+    #[test]
+    fn posix_hint_quoting_uses_single_quotes_and_escapes_embedded_apostrophes() {
+        for bare in ["dev", "test", "build:prod", "lint_all", "@scope/build"] {
+            assert_eq!(quote_hint_key_posix(bare), bare);
+        }
+
+        for (key, expected) in [
+            ("", "''"),
+            ("two words", "'two words'"),
+            ("semi;echo_PWN", "'semi;echo_PWN'"),
+            ("dollar$HOME", "'dollar$HOME'"),
+            ("sub$(echo_HI)", "'sub$(echo_HI)'"),
+            ("tick`id`", "'tick`id`'"),
+            (r"back\slash", r"'back\slash'"),
+            ("pipe|cmd", "'pipe|cmd'"),
+            ("amp&cmd", "'amp&cmd'"),
+            (r#"say "hi""#, r#"'say "hi"'"#),
+            ("don't", r"'don'\''t'"),
+            (r"don't\build", r"'don'\''t\build'"),
+        ] {
+            assert_eq!(quote_hint_key_posix(key), expected, "key: {key:?}");
+        }
+    }
+
+    #[test]
+    fn windows_hint_quoting_uses_powershell_verbatim_single_quotes() {
+        for bare in ["dev", "test", "build:prod", "lint_all", "pkg@1.0"] {
+            assert_eq!(quote_hint_key_windows(bare), bare);
+        }
+
+        // Leading `@` triggers variable splatting in PowerShell and must be quoted.
+        assert_eq!(quote_hint_key_windows("@scope/build"), "'@scope/build'");
+
+        for (key, expected) in [
+            ("", "''"),
+            ("two words", "'two words'"),
+            ("semi;echo_PWN", "'semi;echo_PWN'"),
+            ("dollar$HOME", "'dollar$HOME'"),
+            ("sub$(echo_HI)", "'sub$(echo_HI)'"),
+            ("tick`id`", "'tick`id`'"),
+            (r"back\slash", r"'back\slash'"),
+            ("pipe|cmd", "'pipe|cmd'"),
+            ("amp&cmd", "'amp&cmd'"),
+            (r#"say "hi""#, r#"'say "hi"'"#),
+            ("don't", "'don''t'"),
+            (r"don't\build", r"'don''t\build'"),
+        ] {
+            assert_eq!(quote_hint_key_windows(key), expected, "key: {key:?}");
+        }
+    }
+
+    #[test]
+    fn locked_hint_formats_expected_command_for_target_platform() {
+        assert_eq!(
+            locked_hint("build:prod"),
+            "`--locked` needs the explicit form: `runx run build:prod --locked`"
+        );
+        assert_eq!(
+            locked_hint("sub$(echo_HI)"),
+            "`--locked` needs the explicit form: `runx run 'sub$(echo_HI)' --locked`"
+        );
+
+        let expected_apostrophe = if cfg!(windows) {
+            "`--locked` needs the explicit form: `runx run 'don''t' --locked`"
+        } else {
+            r"`--locked` needs the explicit form: `runx run 'don'\''t' --locked`"
+        };
+        assert_eq!(locked_hint("don't"), expected_apostrophe);
+    }
 }

@@ -2742,17 +2742,56 @@ fn locked_hints_keep_the_command_key_as_one_argument() {
     write_config(
         dir.path(),
         r#"dev = "echo MARKER_DEV"
+test = "echo MARKER_TEST"
+"build:prod" = "echo MARKER_BUILD_PROD"
+lint_all = "echo MARKER_LINT_ALL"
 "two words" = "echo MARKER_SPACE"
+'semi;echo_PWN' = "echo MARKER_SEMI"
+'dollar$HOME' = "echo MARKER_DOLLAR"
+'sub$(echo_HI)' = "echo MARKER_SUBSHELL"
+'tick`id`' = "echo MARKER_BACKTICK"
+'back\slash' = "echo MARKER_BACKSLASH"
+'pipe|cmd' = "echo MARKER_PIPE"
+'amp&cmd' = "echo MARKER_AMP"
 'say "hi"' = "echo MARKER_QUOTE"
 "don't" = "echo MARKER_APOSTROPHE"
+"don't\\build" = "echo MARKER_QUOTE_BACKSLASH"
 "#,
     );
 
+    // Unix hints use POSIX single-quote escaping (`'don'\''t'`); Windows hints
+    // use PowerShell verbatim single-quote escaping (`'don''t'`).
+    let apostrophe_shown = if cfg!(windows) {
+        "'don''t'"
+    } else {
+        r"'don'\''t'"
+    };
+    let quote_backslash_shown = if cfg!(windows) {
+        r"'don''t\build'"
+    } else {
+        r"'don'\''t\build'"
+    };
+
     for (key, shown, marker) in [
         ("dev", "dev", "MARKER_DEV"),
-        ("two words", r#""two words""#, "MARKER_SPACE"),
-        (r#"say "hi""#, r#""say \"hi\"""#, "MARKER_QUOTE"),
-        ("don't", r#""don't""#, "MARKER_APOSTROPHE"),
+        ("test", "test", "MARKER_TEST"),
+        ("build:prod", "build:prod", "MARKER_BUILD_PROD"),
+        ("lint_all", "lint_all", "MARKER_LINT_ALL"),
+        ("two words", "'two words'", "MARKER_SPACE"),
+        ("semi;echo_PWN", "'semi;echo_PWN'", "MARKER_SEMI"),
+        ("dollar$HOME", "'dollar$HOME'", "MARKER_DOLLAR"),
+        ("sub$(echo_HI)", "'sub$(echo_HI)'", "MARKER_SUBSHELL"),
+        ("tick`id`", "'tick`id`'", "MARKER_BACKTICK"),
+        (r"back\slash", r"'back\slash'", "MARKER_BACKSLASH"),
+        ("pipe|cmd", "'pipe|cmd'", "MARKER_PIPE"),
+        ("amp&cmd", "'amp&cmd'", "MARKER_AMP"),
+        (r#"say "hi""#, r#"'say "hi"'"#, "MARKER_QUOTE"),
+        ("don't", apostrophe_shown, "MARKER_APOSTROPHE"),
+        (
+            r"don't\build",
+            quote_backslash_shown,
+            "MARKER_QUOTE_BACKSLASH",
+        ),
     ] {
         let hint = format!("`runx run {shown} --locked`");
         for (args, code) in [(["--locked", key], 2), ([key, "--locked"], 1)] {
