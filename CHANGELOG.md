@@ -8,6 +8,11 @@ compare view or commit.
 
 ## Unreleased
 
+### Added
+
+- `runx doctor` now suggests `[runtimes]` when `runx.toml` contains only the
+  singular `[runtime]` table for runtime pins (#104).
+
 ## v0.7.4 — 2027-01-01
 
 Community maintenance and ergonomics release featuring 10 merged external PRs
