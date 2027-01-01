@@ -28,7 +28,8 @@ for file in \
   npm/README.md \
   render.sh \
   test-render.sh \
-  test-install-version.sh; do
+  test-install-version.sh \
+  test-sha256sums.sh; do
   check "$file"
 done
 
@@ -52,5 +53,6 @@ fi
 
 sh "$root/test-render.sh"
 sh "$root/test-install-version.sh"
+sh "$root/test-sha256sums.sh"
 
 exit "$failed"
