@@ -13,6 +13,11 @@ compare view or commit.
 - `runx doctor` now suggests `[runtimes]` when `runx.toml` contains only the
   singular `[runtime]` table for runtime pins (#104).
 
+### Fixed
+
+- `runx run help` now emits the reserved-key warning when `[run]` defines a
+  `help` key shadowed by Clap's automatic `help` subcommand (#96).
+
 ## v0.7.4 — 2027-01-01
 
 Community maintenance and ergonomics release featuring 10 merged external PRs

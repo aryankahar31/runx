@@ -53,6 +53,7 @@ const RESERVED_COMMANDS: &[&str] = &[
     "which",
     "upgrade",
     "exec",
+    "help",
 ];
 
 #[derive(Debug, Parser)]

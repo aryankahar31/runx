@@ -96,6 +96,69 @@ fn reserved_name_key_is_reachable_through_run() {
         "should warn about the reserved key, got:\n{}",
         stderr_of(&output)
     );
+
+    // Clap's automatic `help` subcommand shadows a `[run] help` key the same way.
+    let help_dir = tmp();
+    write_config(help_dir.path(), "help = \"echo HELPKEY\"\n");
+
+    let run_help = runx(help_dir.path(), &["run", "help"]);
+    assert!(
+        run_help.status.success(),
+        "runx run help should succeed, got:\n{}",
+        stderr_of(&run_help)
+    );
+    assert!(
+        stdout_of(&run_help)
+            .lines()
+            .any(|line| line.trim() == "HELPKEY"),
+        "a shadowed help key must remain runnable, got:\n{}",
+        stdout_of(&run_help)
+    );
+    assert!(
+        stderr_of(&run_help).contains("reserved") && stderr_of(&run_help).contains("`help`"),
+        "should warn about the reserved `help` key, got:\n{}",
+        stderr_of(&run_help)
+    );
+
+    let builtin_help = runx(help_dir.path(), &["help"]);
+    assert!(
+        builtin_help.status.success(),
+        "runx help should succeed, got:\n{}",
+        stderr_of(&builtin_help)
+    );
+    assert!(
+        stdout_of(&builtin_help).contains("Usage:"),
+        "runx help should print built-in CLI help, got:\n{}",
+        stdout_of(&builtin_help)
+    );
+    assert!(
+        !stdout_of(&builtin_help).contains("HELPKEY"),
+        "runx help must not execute the configured child command, got:\n{}",
+        stdout_of(&builtin_help)
+    );
+
+    // An ordinary, non-reserved key executes without a shadowed-key warning.
+    let ordinary_dir = tmp();
+    write_config(ordinary_dir.path(), "ordinary = \"echo ORDINARYKEY\"\n");
+
+    let ordinary = runx(ordinary_dir.path(), &["ordinary"]);
+    assert!(
+        ordinary.status.success(),
+        "ordinary key should succeed, got:\n{}",
+        stderr_of(&ordinary)
+    );
+    assert!(
+        stdout_of(&ordinary)
+            .lines()
+            .any(|line| line.trim() == "ORDINARYKEY"),
+        "ordinary key should print its marker, got:\n{}",
+        stdout_of(&ordinary)
+    );
+    assert!(
+        !stderr_of(&ordinary).contains("reserved"),
+        "ordinary key must not trigger a reserved-key warning, got:\n{}",
+        stderr_of(&ordinary)
+    );
 }
 
 /// For the *bare* form the built-in subcommand wins, even when a `[run]` key
