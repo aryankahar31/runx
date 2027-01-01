@@ -1039,17 +1039,28 @@ fn runx_with_path(
     args: &[&str],
     executable: &Path,
     path_dirs: &[std::path::PathBuf],
+    mut launch: impl FnMut(&mut Command) -> std::io::Result<std::process::Output>,
 ) -> std::process::Output {
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args(args)
         .current_dir(dir)
         .env("RUNX_HOME", home)
         .env(
             "PATH",
             std::env::join_paths(path_dirs).expect("join test PATH"),
-        )
-        .output()
-        .expect("failed to run the copied runx binary")
+        );
+
+    // A concurrent fork can briefly inherit fs::copy's writable descriptor on Linux.
+    let mut output = launch(&mut command);
+    for delay in [5, 10, 20, 40, 80, 160] {
+        if !matches!(&output, Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        output = launch(&mut command);
+    }
+    output.expect("failed to run the copied runx binary")
 }
 
 #[test]
@@ -1523,6 +1534,7 @@ fn doctor_warns_when_multiple_runx_binaries_are_on_path() {
         &["doctor"],
         &current,
         &[current_dir, other_dir],
+        Command::output,
     );
     let stdout = stdout_of(&output);
 
@@ -1555,6 +1567,44 @@ fn doctor_warns_when_multiple_runx_binaries_are_on_path() {
     assert!(stdout.contains("everything looks healthy"), "{stdout}");
 }
 
+// On Linux, a writer inherited by a concurrent child can outlive fs::copy.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_runs_a_copied_binary_after_a_transient_open_writer() {
+    let dir = tmp();
+    let bin_dir = dir.path().join("bin");
+    let executable = copy_runx_binary(&bin_dir);
+    let mut writer = Some(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&executable)
+            .unwrap(),
+    );
+    let mut attempts = 0;
+    let output = runx_with_path(
+        dir.path(),
+        &dir.path().join("home"),
+        &["doctor"],
+        &executable,
+        &[bin_dir],
+        |command| {
+            attempts += 1;
+            let result = command.output();
+            if attempts == 1 {
+                // Release only after this helper's first launch really returned ETXTBSY.
+                assert_eq!(
+                    result.as_ref().unwrap_err().kind(),
+                    std::io::ErrorKind::ExecutableFileBusy
+                );
+                drop(writer.take());
+            }
+            result
+        },
+    );
+    assert!(attempts >= 2, "expected a retry after the busy launch");
+    assert!(output.status.success(), "{}", stderr_of(&output));
+}
+
 #[test]
 fn doctor_does_not_warn_when_only_one_runx_binary_is_on_path() {
     let dir = tmp();
@@ -1562,7 +1612,14 @@ fn doctor_does_not_warn_when_only_one_runx_binary_is_on_path() {
     let bin_dir = dir.path().join("bin");
     let executable = copy_runx_binary(&bin_dir);
 
-    let output = runx_with_path(dir.path(), &home, &["doctor"], &executable, &[bin_dir]);
+    let output = runx_with_path(
+        dir.path(),
+        &home,
+        &["doctor"],
+        &executable,
+        &[bin_dir],
+        Command::output,
+    );
     let stdout = stdout_of(&output);
 
     assert_eq!(
