@@ -21,6 +21,10 @@ own submission. These are manual steps, tracked in
 
 ## Local checks
 
+Both `packaging/validate.sh` and `packaging/test-render.sh` require Node.js
+(`node` on `PATH`) to parse the rendered `scoop/runx-launcher.json`. This
+offline check covers JSON syntax only. It does not fetch the Scoop schema.
+
 ```bash
 packaging/validate.sh                       # structure, placeholders, npm syntax, renderer regression test
 packaging/render.sh 0.7.1 dist /tmp/runx-pkg # substitute version + digests

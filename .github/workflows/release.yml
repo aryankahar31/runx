@@ -157,7 +157,7 @@ jobs:
         shell: pwsh
         run: |
           $hash = (Get-FileHash "dist\${{ matrix.artifact }}" -Algorithm SHA256).Hash.ToLower()
-          "$hash  ${{ matrix.artifact }}" | Out-File -Encoding ascii "dist\${{ matrix.artifact }}.sha256"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist\${{ matrix.artifact }}.sha256"), "$hash  ${{ matrix.artifact }}`n", [System.Text.UTF8Encoding]::new($false))
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
@@ -215,8 +215,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          # Combine all individual .sha256 files into one SHA256SUMS file
-          cat *.sha256 | sort > SHA256SUMS
+          # Combine all individual .sha256 files into one LF-only SHA256SUMS file
+          cat *.sha256 | tr -d '\r' | sort > SHA256SUMS
+          if grep -q $'\r' SHA256SUMS; then
+            echo "::error::SHA256SUMS contains CRLF line endings" >&2
+            exit 1
+          fi
           echo "--- SHA256SUMS ---"
           cat SHA256SUMS
 
