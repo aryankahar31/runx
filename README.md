@@ -120,6 +120,9 @@ registration. The release
 workflow renders package versions and archive digests; downstream packages
 still need review and publication. See [`LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md).
 
+Install via Homebrew: `brew install aryankahar31/tap/runx-launcher` (installs the
+`runx` binary).
+
 For published releases, the curl and PowerShell installers verify the release
 archive's SHA-256 checksum — see [Security](#security).
 
@@ -322,10 +325,24 @@ runx cache list       # also: size, dir, clean, prune (--older-than N, --dry-run
 runx self update      # verified atomic binary swap (alias: runx upgrade)
 runx completions zsh  # bash, zsh, fish, powershell
 
-runx --json doctor    # machine-readable output (also: cache list/size)
+runx --json doctor    # machine-readable output (also: cache list/size/dir)
 runx --quiet dev      # suppress banners and progress bars
 runx --offline dev    # block runx network operations, not child networking
 runx --install dev    # install project dependencies before running the command
+```
+
+### Runtime cache path
+
+Use `runx --json cache dir` to read the runtime cache path in a script. The
+`path` field matches `runx cache dir` and points to the `runtimes` directory
+inside `RUNX_HOME` (default `~/.runx`). This lookup needs no runtime download.
+
+```python
+import json
+import subprocess
+
+output = subprocess.check_output(["runx", "--json", "cache", "dir"], encoding="utf-8")
+print(json.loads(output)["path"])
 ```
 
 ### Dependency installation

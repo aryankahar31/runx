@@ -6,6 +6,20 @@ tags and each tag's GitHub release notes (`gh release view`). Entries marked
 that release has no notes; every line is verifiable against the linked
 compare view or commit.
 
+## Unreleased
+
+### Added
+
+- Python detection now reads `python_full_version` in a Pipfile's `[requires]`
+  section before `python_version`.
+
+### Fixed
+
+- `runx --locked <key>` now suggests `runx run <key> --locked`, just as
+  `runx <key> --locked` already does.
+- `runx which` now checks only the requested tool's installation records when
+  matching a range, avoiding a full size scan of the runtime cache.
+
 ## v0.7.3 — 2026-12-29
 
 Maintenance release. No new runtimes, commands, or configuration keys; no
@@ -97,6 +111,10 @@ breaking changes to the CLI, `runx.toml`, or `runx.lock` formats.
   parse error.
 
 ## v0.7.1 — 2026-11-18
+
+### Upgrade notes
+
+> **Upgrading from v0.6.x:** run `runx self update` (the `upgrade` alias exists from v0.7.0).
 
 ### Changed
 
