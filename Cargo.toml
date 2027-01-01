@@ -1,6 +1,6 @@
 [package]
 name = "runx-launcher"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2021"
 # zip 9.x requires 1.88; declared so older toolchains get a clear cargo error
 # instead of a cryptic dependency compile failure. Documented in README/CONTRIBUTING.
@@ -66,7 +66,8 @@ tempfile = "3.10"
 toml = "0.8"
 ureq = { version = "2.10", features = ["json"] }
 xz2 = "0.1"
-zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
+# Bounded below 9.8 because zip >= 9.8.0 requires rustc 1.89, while runx preserves MSRV 1.88.
+zip = { version = ">=9.0.5, <9.8", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
 
 [dev-dependencies]
 sha2 = "0.10"

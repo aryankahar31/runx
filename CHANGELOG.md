@@ -6,6 +6,64 @@ tags and each tag's GitHub release notes (`gh release view`). Entries marked
 that release has no notes; every line is verifiable against the linked
 compare view or commit.
 
+## Unreleased
+
+### Added
+
+- `runx doctor` now suggests `[runtimes]` when `runx.toml` contains only the
+  singular `[runtime]` table for runtime pins (#104).
+
+## v0.7.4 — 2027-01-01
+
+Community maintenance and ergonomics release featuring 10 merged external PRs
+from 8 contributors, plus the official GitHub Marketplace Action integration.
+No breaking changes to the CLI, `runx.toml`, or `runx.lock` formats.
+
+### Added
+
+- `runx doctor` now warns when multiple `runx` binaries appear on `PATH` (#63).
+- Python auto-detection now reads `python_full_version` in a `Pipfile`'s
+  `[requires]` section before `python_version` (#111, thanks @joencrypts).
+- Added a first-time contributor quickstart to `CONTRIBUTING.md` (#91, thanks
+  @Gagandeepkharb).
+- Documented reading `runx --json cache dir` from scripts in `README.md` (#108,
+  thanks @ShahadatTest).
+- Linked the official [`aryankahar31/setup-runx`](https://github.com/marketplace/actions/setup-runx)
+  GitHub Marketplace Action (`v1.0.0`) and [`aryankahar31/runx-examples`](https://github.com/aryankahar31/runx-examples)
+  across README, docs, and website (#120).
+
+### Performance
+
+- `runx which` now checks only the requested tool's installation records when
+  matching a range, avoiding recursive size scans of unrelated runtimes (#113,
+  thanks @facelessdevhack).
+
+### Fixed
+
+- `runx --locked <key>` now suggests `runx run <key> --locked` (#95, thanks
+  @facelessdevhack), and both `--locked` hints now quote command keys
+  containing whitespace or quotes, e.g. `runx run "two words" --locked` (#112,
+  thanks @wudi341).
+- `runx --json doctor` no longer prints the decorative "no cache yet" status
+  line to `stderr` when the runtime cache does not exist (#119, thanks
+  @peakaton).
+- Normalized release `SHA256SUMS` to LF line endings so `shasum -c` verifies
+  Windows archives cleanly on Unix, with a new regression test (#92, thanks
+  @Gagandeepkharb).
+
+### Testing & Packaging
+
+- Covered `elvish` in the CLI completions integration matrix (#114, thanks
+  @med4ka).
+- Added offline JSON syntax validation for rendered Scoop manifests in
+  `packaging/test-render.sh` (#115, thanks @ccsdsg2001).
+
+### Known Issues
+
+- `runx cache clean` / `runx cache prune` (without `--yes`) may still remove
+  stale `.staging-*` directories during default previews when no installed
+  runtimes qualify (#102; fix in progress in draft PR #110 by @kehangzhang).
+
 ## v0.7.3 — 2026-12-29
 
 Maintenance release. No new runtimes, commands, or configuration keys; no
@@ -97,6 +155,10 @@ breaking changes to the CLI, `runx.toml`, or `runx.lock` formats.
   parse error.
 
 ## v0.7.1 — 2026-11-18
+
+### Upgrade notes
+
+> **Upgrading from v0.6.x:** run `runx self update` (the `upgrade` alias exists from v0.7.0).
 
 ### Changed
 

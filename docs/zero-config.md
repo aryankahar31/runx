@@ -24,7 +24,8 @@ If a `runx.toml` *does* exist it is **always used exclusively** — explicit con
 |----------|------|-------|
 | 1 | `.python-version` | Plain text, leading `v` stripped |
 | 2 | `pyproject.toml` → `[project].requires-python` | TOML, range resolved |
-| 3 | `Pipfile` → `[requires].python_version` | TOML; a bare minor like `3.11` is an X-range resolving to the newest 3.11.x |
+| 3 | `Pipfile` → `[requires].python_full_version` | An exact pin such as `3.11.9` takes precedence over `python_version`. An invalid string blocks the minor-version fallback. The CLI shows the invalid pin and its source only if no runtime is usable. |
+| 4 | `Pipfile` → `[requires].python_version` | A bare minor like `3.11` resolves to the newest 3.11.x |
 
 ### Bun (first match wins)
 

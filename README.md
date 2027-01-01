@@ -11,6 +11,7 @@ Run projects with reproducible, isolated runtimes — no global installations, n
 [![License](https://img.shields.io/github/license/aryankahar31/runx?cacheSeconds=60)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/aryankahar31/runx)
+[![GitHub Marketplace: Setup Runx](https://img.shields.io/badge/Marketplace-Setup%20Runx-blue?logo=github-actions)](https://github.com/marketplace/actions/setup-runx)
 
 **🌐 [runx-cli.vercel.app](https://runx-cli.vercel.app/)**
 
@@ -92,7 +93,7 @@ If your workflow needs full IDE tooling, build orchestration, or platform-specif
 
 ## Quick Start
 
-| Channel | v0.7.3 status | Command / destination |
+| Channel | v0.7.4 status | Command / destination |
 | --- | --- | --- |
 | Install script (macOS / Linux) | Available now | `curl -fsSL https://raw.githubusercontent.com/aryankahar31/runx/main/install.sh \| sh` |
 | Install script (Windows) | Available now | `iwr https://raw.githubusercontent.com/aryankahar31/runx/main/install.ps1 \| iex` |
@@ -109,7 +110,7 @@ If your workflow needs full IDE tooling, build orchestration, or platform-specif
 > Behind a network that blocks Fastly (`raw.githubusercontent.com`)? Use the jsDelivr mirror:
 > `curl -fsSL https://cdn.jsdelivr.net/gh/aryankahar31/runx@main/install.sh | sh`
 
-All four official channels are live for v0.7.3: the install scripts and release
+All four official channels are live for v0.7.4: the install scripts and release
 binaries, the [`runx-launcher`](https://crates.io/crates/runx-launcher) crate on
 crates.io, the [`runx-launcher`](https://www.npmjs.com/package/runx-launcher)
 npm wrapper, and Homebrew via
@@ -119,6 +120,9 @@ submissions; the AUR `runx-launcher-bin` package waits for Arch to reopen
 registration. The release
 workflow renders package versions and archive digests; downstream packages
 still need review and publication. See [`LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md).
+
+Install via Homebrew: `brew install aryankahar31/tap/runx-launcher` (installs the
+`runx` binary).
 
 For published releases, the curl and PowerShell installers verify the release
 archive's SHA-256 checksum — see [Security](#security).
@@ -322,10 +326,24 @@ runx cache list       # also: size, dir, clean, prune (--older-than N, --dry-run
 runx self update      # verified atomic binary swap (alias: runx upgrade)
 runx completions zsh  # bash, zsh, fish, powershell
 
-runx --json doctor    # machine-readable output (also: cache list/size)
+runx --json doctor    # machine-readable output (also: cache list/size/dir)
 runx --quiet dev      # suppress banners and progress bars
 runx --offline dev    # block runx network operations, not child networking
 runx --install dev    # install project dependencies before running the command
+```
+
+### Runtime cache path
+
+Use `runx --json cache dir` to read the runtime cache path in a script. The
+`path` field matches `runx cache dir` and points to the `runtimes` directory
+inside `RUNX_HOME` (default `~/.runx`). This lookup needs no runtime download.
+
+```python
+import json
+import subprocess
+
+output = subprocess.check_output(["runx", "--json", "cache", "dir"], encoding="utf-8")
+print(json.loads(output)["path"])
 ```
 
 ### Dependency installation
@@ -410,19 +428,18 @@ libraries).
 
 ## CI and containers
 
-The composite `setup-runx` action is available from this repository. Consumer
-workflow verification remains pending. It installs a SHA-256-verified release
-binary, caches `~/.runx/runtimes`, and can enforce the lockfile:
+The official [**Setup Runx**](https://github.com/marketplace/actions/setup-runx) GitHub Action ([`aryankahar31/setup-runx`](https://github.com/aryankahar31/setup-runx), `v1.0.0`) is published on the GitHub Marketplace and verified across Linux, macOS, and Windows. It downloads immutable release binaries with SHA-256 verification, caches `~/.runx/runtimes`, and can enforce `runx.lock`:
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: aryankahar31/runx/setup-runx@main
+- uses: aryankahar31/setup-runx@v1
   with:
+    version: '0.7.4'
     locked: true
 - run: runx test
 ```
 
-See [`setup-runx/`](setup-runx/) for inputs and a full example workflow. For
+For reproducible example workflows across Node.js, Python, Go, Java, Rust, monorepos, and non-interactive shells, see [`aryankahar31/runx-examples`](https://github.com/aryankahar31/runx-examples). Existing workflows referencing `aryankahar31/runx/setup-runx@main` remain supported for backward compatibility (see [`setup-runx/`](setup-runx/)). For
 containers, [`docs/docker.md`](docs/docker.md) covers building the included
 `Dockerfile` recipe and keeping the runtime cache across runs. The image is not
 built in CI or published by this repository.

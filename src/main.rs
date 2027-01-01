@@ -231,8 +231,58 @@ enum CacheAction {
     Dir,
 }
 
+fn locked_hint(key: &str) -> String {
+    let mut hint = String::from("`--locked` needs the explicit form: `runx run ");
+    if key.contains(char::is_whitespace) || key.contains(['\'', '"']) {
+        hint.push('"');
+        for ch in key.chars() {
+            // These characters still have special meaning inside shell double quotes.
+            if matches!(ch, '"' | '\\' | '$' | '`') {
+                hint.push('\\');
+            }
+            hint.push(ch);
+        }
+        hint.push('"');
+    } else {
+        hint.push_str(key);
+    }
+    hint.push_str(" --locked`");
+    hint
+}
+
+// Clap rejects a leading --locked before dispatch_external can see the key.
+fn misplaced_locked_key() -> Option<String> {
+    let mut args = env::args_os()
+        .skip(1)
+        .filter(|arg| !arg.to_str().is_some_and(|s| GLOBAL_FLAGS.contains(&s)));
+    if args.next()? != "--locked" {
+        return None;
+    }
+    let key = args.next()?.into_string().ok()?;
+    if key.is_empty()
+        || key.starts_with('-')
+        || key == "help"
+        || RESERVED_COMMANDS.contains(&key.as_str())
+    {
+        return None;
+    }
+    Some(key)
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|mut err| {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+        if err.kind() == ErrorKind::UnknownArgument {
+            if let Some(key) = misplaced_locked_key() {
+                err.insert(
+                    ContextKind::Suggested,
+                    ContextValue::StyledStrs(vec![locked_hint(&key).into()]),
+                );
+            }
+        }
+        err.exit()
+    });
     flags::init_with_frozen(cli.json, cli.quiet, cli.offline, cli.frozen);
 
     if let Err(err) = run(cli) {
@@ -349,7 +399,7 @@ fn dispatch_external(args: Vec<String>, install: bool) -> Result<()> {
                 "Hint: `{flag}` is a runx flag, so it goes before the command: `runx {flag} {key}`"
             )
         } else if junk.iter().any(|arg| arg == "--locked") {
-            format!("Hint: `--locked` needs the explicit form: `runx run {key} --locked`")
+            format!("Hint: {}", locked_hint(&key))
         } else {
             format!(
                 "Hint: pass arguments after `--`: `runx {key} -- {junk}`",
@@ -544,14 +594,9 @@ fn newest_cached_matching(home: &Path, tool: &str, requirement: Option<&str>) ->
         Some(raw) => version::Req::parse(raw)?,
         None => version::Req::parse("*")?,
     };
-    cache::list_cached(home)
-        .ok()?
-        .into_iter()
-        .filter(|entry| entry.tool == tool && entry.complete)
-        .filter_map(|entry| {
-            let parsed = version::Version::parse(&entry.version)?;
-            req.matches(&parsed).then_some(parsed)
-        })
+    cache::complete_versions(home, tool)
+        .filter_map(|name| version::Version::parse(&name))
+        .filter(|parsed| req.matches(parsed))
         .max()
         .map(|version| version.to_three_parts())
 }
@@ -1289,6 +1334,37 @@ fn doctor_command(verify: bool) -> Result<()> {
     let stale = cache::stale_staging(&home)?;
     let mut broken: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    let runx_paths = runx_binaries_on_path();
+    let current_exe = env::current_exe()
+        .ok()
+        .map(|path| fs::canonicalize(&path).unwrap_or(path));
+    let duplicate_runx_warning = if runx_paths.len() > 1 {
+        let paths = runx_paths
+            .iter()
+            .map(|path| {
+                let current = current_exe
+                    .as_ref()
+                    .is_some_and(|current| same_executable_path(path, current));
+                format!(
+                    "  - {}{}",
+                    path.display(),
+                    if current { " (currently running)" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(format!(
+            "Warning: Multiple `runx` binaries found on PATH:\n{paths}\n\
+             This can cause version mismatches. Consider removing unused installations."
+        ))
+    } else {
+        None
+    };
+    if flags::json() {
+        if let Some(warning) = &duplicate_runx_warning {
+            notes.push(warning.clone());
+        }
+    }
     // Structured results for `--json`; ignored in human mode.
     let mut entries_json: Vec<serde_json::Value> = Vec::new();
     let mut entry = |tool: &str, version: &str, status: &str| {
@@ -1301,10 +1377,15 @@ fn doctor_command(verify: bool) -> Result<()> {
 
     if !flags::json() {
         println!("runx doctor — checking {}", runtimes.display());
+        if let Some(warning) = &duplicate_runx_warning {
+            println!("{warning}");
+        }
     }
 
     if !runtimes.exists() {
-        flags::info("  ✓ no cache yet — nothing to diagnose");
+        if !flags::json() {
+            flags::info("  ✓ no cache yet — nothing to diagnose");
+        }
     } else {
         for tool_dir in read_dir_sorted(&runtimes)? {
             let tool = file_name_of(&tool_dir);
@@ -1424,7 +1505,14 @@ fn doctor_command(verify: bool) -> Result<()> {
     // three questions, and point at the commands that manage it.
     let cache_total = cache::directory_size(&runtimes);
 
+    let project_dir = env::current_dir()
+        .ok()
+        .and_then(|cwd| config::find_project_dir(&cwd));
+    let runtime_advice = project_dir.as_deref().and_then(runtime_table_advice);
     if flags::json() {
+        if let Some(advice) = runtime_advice {
+            notes.push(advice.to_owned());
+        }
         // Structured report on stdout; a failing doctor still exits non-zero
         // with its summary as a JSON error on stderr (via the top-level
         // handler), so scripts can detect failure without parsing this body.
@@ -1461,36 +1549,36 @@ fn doctor_command(verify: bool) -> Result<()> {
     // Python with no recorded digest, say — inside "Project readiness" for a
     // project that uses neither Python nor that runtime.
     let mut project_notes = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
-        if let Some(project_dir) = config::find_project_dir(&cwd) {
-            print_project_detection(&project_dir, &mut project_notes)?;
-            let resolved = config::load_or_detect_runtimes_only(&project_dir)?;
-            print_resolved_paths(&project_dir, &resolved.inner)?;
-
-            // RX-UX-06: the session could not tell whether doctor looked at
-            // dependencies, the lockfile or offline readiness. It did not.
-            // Every check carries its own pass/warn/fail reason.
-            let report =
-                readiness::Report::collect(&project_dir, &resolved.inner, flags::offline());
-            println!("Project readiness in {}:", project_dir.display());
-            for line in readiness::render_section(&report) {
-                println!("{line}");
-            }
-            for note in &project_notes {
-                println!("  ~ {note}");
-            }
-            // Warnings count here, not just blockers: a warn means a
-            // prerequisite is unmet, and printing "everything looks healthy"
-            // under a ✗ or ~ made `runx doctor` useless as a health gate —
-            // `runx dev` exited 1 on a project doctor had just called healthy.
-            // The exit code still reflects cache health only, so anyone using
-            // doctor as a gate keeps the contract they have.
-            not_ready = report
-                .checks()
-                .filter(|check| check.status != readiness::Status::Pass)
-                .map(|check| format!("{}: {}", check.subject, check.detail))
-                .collect();
+    if let Some(project_dir) = project_dir {
+        if let Some(advice) = runtime_advice {
+            project_notes.push(advice.to_owned());
         }
+        print_project_detection(&project_dir, &mut project_notes)?;
+        let resolved = config::load_or_detect_runtimes_only(&project_dir)?;
+        print_resolved_paths(&project_dir, &resolved.inner)?;
+
+        // RX-UX-06: the session could not tell whether doctor looked at
+        // dependencies, the lockfile or offline readiness. It did not.
+        // Every check carries its own pass/warn/fail reason.
+        let report = readiness::Report::collect(&project_dir, &resolved.inner, flags::offline());
+        println!("Project readiness in {}:", project_dir.display());
+        for line in readiness::render_section(&report) {
+            println!("{line}");
+        }
+        for note in &project_notes {
+            println!("  ~ {note}");
+        }
+        // Warnings count here, not just blockers: a warn means a
+        // prerequisite is unmet, and printing "everything looks healthy"
+        // under a ✗ or ~ made `runx doctor` useless as a health gate —
+        // `runx dev` exited 1 on a project doctor had just called healthy.
+        // The exit code still reflects cache health only, so anyone using
+        // doctor as a gate keeps the contract they have.
+        not_ready = report
+            .checks()
+            .filter(|check| check.status != readiness::Status::Pass)
+            .map(|check| format!("{}: {}", check.subject, check.detail))
+            .collect();
     }
 
     println!(
@@ -1539,6 +1627,18 @@ fn doctor_command(verify: bool) -> Result<()> {
         if broken.len() == 1 { "" } else { "s" }
     ))
     .into())
+}
+
+/// Check the original keys before deserialization discards unknown tables.
+/// An unreadable or invalid file should not change JSON doctor's cache verdict.
+fn runtime_table_advice(project_dir: &Path) -> Option<&'static str> {
+    let raw = fs::read_to_string(project_dir.join(config::CONFIG_FILE)).ok()?;
+    let table = raw.parse::<toml::Table>().ok()?;
+    if table.get("runtime").is_some_and(toml::Value::is_table) && !table.contains_key("runtimes") {
+        Some("runx.toml: Did you mean [runtimes] instead of [runtime]? The singular table is ignored.")
+    } else {
+        None
+    }
 }
 
 /// Report what auto-detection would find in the current project, so a
@@ -1655,6 +1755,60 @@ fn managed_tools() -> Vec<&'static str> {
     ids.push("python3");
     ids.sort_unstable();
     ids
+}
+
+/// Find distinct executable `runx` files in PATH order.
+fn runx_binaries_on_path() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    let executable = "runx.exe";
+    #[cfg(not(windows))]
+    let executable = "runx";
+
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(executable);
+        if !is_executable_file(&candidate) {
+            continue;
+        }
+        let resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
+        if !found
+            .iter()
+            .any(|existing| same_executable_path(existing, &resolved))
+        {
+            found.push(resolved);
+        }
+    }
+    found
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
+fn same_executable_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 /// Find PATH entries resolving to one of the managed tools *inside* the runx

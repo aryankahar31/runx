@@ -374,7 +374,7 @@ fn no_arguments_prints_help_and_succeeds() {
 #[test]
 fn completions_generate_a_script_for_known_shells() {
     let dir = tmp();
-    for shell in ["bash", "zsh", "fish", "powershell"] {
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
         let output = runx(dir.path(), &["completions", shell]);
         assert_eq!(
             output.status.code(),
@@ -1025,6 +1025,33 @@ fn runx_with_home(dir: &Path, home: &Path, args: &[&str]) -> std::process::Outpu
         .expect("failed to run the runx binary")
 }
 
+fn copy_runx_binary(dir: &Path) -> std::path::PathBuf {
+    fs::create_dir_all(dir).expect("create PATH directory");
+    let name = if cfg!(windows) { "runx.exe" } else { "runx" };
+    let executable = dir.join(name);
+    fs::copy(env!("CARGO_BIN_EXE_runx"), &executable).expect("copy runx binary");
+    executable
+}
+
+fn runx_with_path(
+    dir: &Path,
+    home: &Path,
+    args: &[&str],
+    executable: &Path,
+    path_dirs: &[std::path::PathBuf],
+) -> std::process::Output {
+    Command::new(executable)
+        .args(args)
+        .current_dir(dir)
+        .env("RUNX_HOME", home)
+        .env(
+            "PATH",
+            std::env::join_paths(path_dirs).expect("join test PATH"),
+        )
+        .output()
+        .expect("failed to run the copied runx binary")
+}
+
 #[test]
 fn cache_list_reports_an_empty_cache_clearly() {
     let dir = tmp();
@@ -1152,6 +1179,40 @@ fn which_finds_the_cached_runtime_a_project_uses() {
         "expected the cached executable {} in {stdout}",
         expected_executable.display()
     );
+}
+
+#[test]
+fn which_selects_the_newest_complete_version_in_range() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    fs::write(config_path(dir.path()), "[runtimes]\nnode = \"20\"\n").unwrap();
+    plant_runtime(&home, "node", "20.9.0", true);
+    plant_runtime(&home, "node", "20.10.0", true);
+    plant_runtime(&home, "node", "20.11.0", false);
+    plant_runtime(&home, "node", ".staging-20.12.0", true);
+    plant_runtime(&home, "node", "21.0.0", true);
+    plant_runtime(&home, "python", "20.13.0", true);
+
+    let lookup = || {
+        let output = runx_with_home(dir.path(), &home, &["--json", "which", "node"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["version"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(lookup(), "20.10.0");
+
+    fs::write(
+        dir.path().join("runx.lock"),
+        "version = 1\n[runtimes.node]\nrequirement = \"20\"\nversion = \"20.9.0\"\n",
+    )
+    .unwrap();
+    assert_eq!(lookup(), "20.9.0");
+
+    // Changing the requirement invalidates the pin.
+    fs::write(config_path(dir.path()), "[runtimes]\nnode = \"19\"\n").unwrap();
+    let miss = runx_with_home(dir.path(), &home, &["which", "node"]);
+    assert_eq!(miss.status.code(), Some(1));
+    assert!(stderr_of(&miss).contains("No cached runtime satisfies node `19`"));
 }
 
 #[test]
@@ -1371,6 +1432,65 @@ fn doctor_reports_no_cache_as_healthy() {
 }
 
 #[test]
+fn doctor_json_without_a_cache_keeps_stderr_empty() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+
+    let output = runx_with_home(dir.path(), &home, &["--json", "doctor"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON");
+    assert_eq!(report["healthy"], serde_json::json!(true));
+    assert_eq!(report["runtimes"], serde_json::json!([]));
+    assert!(output.stderr.is_empty(), "stderr: {}", stderr_of(&output));
+}
+
+#[test]
+fn doctor_warns_only_for_a_singular_top_level_runtime_table() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let config = dir.path().join("runx.toml");
+    let singular = "[runtime]\nnode = \"20.11.0\"\n[run]\ndev = \"echo OK\"\n";
+    for (raw, expected) in [
+        (singular, true),
+        ("[runtimes]\nnode = \"20.11.0\"\n", false),
+        ("[runtime]\nnode = \"20.11.0\"\n[runtimes]\n", false),
+        ("# [runtime]\n[run]\nruntime = \"echo OK\"\n", false),
+        ("runtime = \"node\"\n[run]\ndev = \"echo OK\"\n", false),
+    ] {
+        fs::write(&config, raw).unwrap();
+        let human = runx_with_home(dir.path(), &home, &["doctor"]);
+        assert_eq!(human.status.code(), Some(0), "{raw}: {}", stderr_of(&human));
+        let advice = "Did you mean [runtimes] instead of [runtime]?";
+        assert_eq!(stdout_of(&human).contains(advice), expected, "{raw}");
+
+        let json = runx_with_home(dir.path(), &home, &["--json", "doctor"]);
+        assert_eq!(json.status.code(), Some(0), "{raw}: {}", stderr_of(&json));
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(report["healthy"], true);
+        let notes = report["notes"].as_array().unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .any(|note| note.as_str().is_some_and(|s| s.contains(advice))),
+            expected,
+            "{raw}"
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), raw);
+    }
+    fs::write(&config, singular).unwrap();
+    let output = runx_with_home(dir.path(), &home, &["dev"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_of(&output).lines().last(), Some("OK"));
+    assert!(!stdout_of(&output).contains("Did you mean [runtimes]"));
+}
+
+#[test]
 fn doctor_healthy_cache_exits_zero() {
     let dir = tmp();
     let home = dir.path().join("home");
@@ -1386,6 +1506,75 @@ fn doctor_healthy_cache_exits_zero() {
     let stdout = stdout_of(&output);
     assert!(stdout.contains("node 20.11.0"), "{stdout}");
     assert!(stdout.contains("everything looks healthy"), "{stdout}");
+}
+
+#[test]
+fn doctor_warns_when_multiple_runx_binaries_are_on_path() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let current_dir = dir.path().join("current-bin");
+    let other_dir = dir.path().join("other-bin");
+    let current = copy_runx_binary(&current_dir);
+    let other = copy_runx_binary(&other_dir);
+
+    let output = runx_with_path(
+        dir.path(),
+        &home,
+        &["doctor"],
+        &current,
+        &[current_dir, other_dir],
+    );
+    let stdout = stdout_of(&output);
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+    assert!(
+        stdout.contains("Warning: Multiple `runx` binaries found on PATH:"),
+        "missing duplicate warning:\n{stdout}"
+    );
+    // Windows temp paths can use short names while doctor prints canonical paths.
+    let current = fs::canonicalize(current).unwrap();
+    let other = fs::canonicalize(other).unwrap();
+    assert!(
+        stdout.contains(&format!("{} (currently running)", current.display())),
+        "current executable was not identified:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&other.display().to_string()),
+        "second executable was not listed:\n{stdout}"
+    );
+    assert!(
+        stdout
+            .contains("This can cause version mismatches. Consider removing unused installations."),
+        "missing cleanup advice:\n{stdout}"
+    );
+    assert!(stdout.contains("everything looks healthy"), "{stdout}");
+}
+
+#[test]
+fn doctor_does_not_warn_when_only_one_runx_binary_is_on_path() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let bin_dir = dir.path().join("bin");
+    let executable = copy_runx_binary(&bin_dir);
+
+    let output = runx_with_path(dir.path(), &home, &["doctor"], &executable, &[bin_dir]);
+    let stdout = stdout_of(&output);
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+    assert!(
+        !stdout.contains("Multiple `runx` binaries found on PATH"),
+        "a single binary should not trigger the warning:\n{stdout}"
+    );
 }
 
 /// Doctor must show the exact PATH it would prepend for the current project's
@@ -2585,6 +2774,73 @@ fn missing_deps_no_lockfile_falls_back_to_npm() {
         stderr.contains("npm install"),
         "should fallback to npm install, got:\n{stderr}"
     );
+}
+
+#[test]
+fn locked_hints_keep_the_command_key_as_one_argument() {
+    let dir = tmp();
+    write_config(
+        dir.path(),
+        r#"dev = "echo MARKER_DEV"
+"two words" = "echo MARKER_SPACE"
+'say "hi"' = "echo MARKER_QUOTE"
+"don't" = "echo MARKER_APOSTROPHE"
+"#,
+    );
+
+    for (key, shown, marker) in [
+        ("dev", "dev", "MARKER_DEV"),
+        ("two words", r#""two words""#, "MARKER_SPACE"),
+        (r#"say "hi""#, r#""say \"hi\"""#, "MARKER_QUOTE"),
+        ("don't", r#""don't""#, "MARKER_APOSTROPHE"),
+    ] {
+        let hint = format!("`runx run {shown} --locked`");
+        for (args, code) in [(["--locked", key], 2), ([key, "--locked"], 1)] {
+            let output = runx(dir.path(), &args);
+            let stderr = stderr_of(&output);
+            assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert!(!stderr.contains(marker), "{args:?}: {stderr}");
+            assert!(stderr.contains(&hint), "{args:?}: {stderr}");
+        }
+
+        let output = runx(dir.path(), &["run", key, "--locked"]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert!(stdout_of(&output).contains(marker), "{key}");
+    }
+}
+
+#[test]
+fn locked_before_the_key_suggests_the_explicit_run_form() {
+    let dir = tmp();
+    write_config(dir.path(), "dev = \"echo should-not-run\"\n");
+
+    for args in [
+        &["--locked", "dev"][..],
+        &["--offline", "--locked", "dev"],
+        &["--locked", "--quiet", "dev"],
+    ] {
+        let output = runx(dir.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("unexpected argument '--locked'"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("runx run dev --locked"), "{stderr}");
+    }
+
+    for args in [
+        &["--locked"][..],
+        &["--locked", "cache"],
+        &["--unrelated", "--locked", "dev"],
+        &["cache", "--locked", "dev"],
+    ] {
+        let output = runx(dir.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(!stderr_of(&output).contains("runx run "), "{args:?}");
+    }
 }
 
 /// A runx flag placed after the command key must be named as such. The generic
