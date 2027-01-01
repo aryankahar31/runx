@@ -53,6 +53,28 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      # macOS hosted runners ship with both bash and zsh pre-installed. Write to
+      # temporary files rather than piping so a non-zero generator exit or empty
+      # output cannot be masked, and parse with `-n` without sourcing.
+      - name: Syntax-check generated Bash and Zsh completions
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          for sh_name in bash zsh; do
+            out_file="$tmp_dir/runx.$sh_name"
+            "$GITHUB_WORKSPACE/target/release/runx" completions "$sh_name" > "$out_file"
+            if [ ! -s "$out_file" ]; then
+              echo "Generated $sh_name completion script is empty: $out_file" >&2
+              exit 1
+            fi
+            "$sh_name" -n "$out_file"
+          done
+
       - name: Smoke test runx on Unix
         if: runner.os != 'Windows'
         shell: bash
