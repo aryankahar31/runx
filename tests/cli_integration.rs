@@ -1432,6 +1432,25 @@ fn doctor_reports_no_cache_as_healthy() {
 }
 
 #[test]
+fn doctor_json_without_a_cache_keeps_stderr_empty() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+
+    let output = runx_with_home(dir.path(), &home, &["--json", "doctor"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON");
+    assert_eq!(report["healthy"], serde_json::json!(true));
+    assert_eq!(report["runtimes"], serde_json::json!([]));
+    assert!(output.stderr.is_empty(), "stderr: {}", stderr_of(&output));
+}
+
+#[test]
 fn doctor_healthy_cache_exits_zero() {
     let dir = tmp();
     let home = dir.path().join("home");
