@@ -25,6 +25,21 @@ Single-crate Rust project: one binary (`runx`) plus `src/` library modules. Targ
 
 ## Conventions
 
-- Work happens on the `hardening` branch; CI triggers on `main` and PRs.
-- Commits in this session use `git -c user.name="runx maintainer" -c user.email="maintainer@runx.local" commit` (no repo-level git identity configured). Match existing commit-message style (`feat(x):`, `fix(x):` prefixes).
+- Work happens on a focused branch per change, merged into `main` by pull request; CI triggers on
+  `main` and PRs. `main` is governed by a repository ruleset requiring the three platform test
+  checks with a strict freshness policy, so a branch must be current with `main` to merge. Never
+  weaken or bypass it.
+- Commit as the repository owner's verified GitHub identity:
+  `git -c user.name="Aryan Kahar" -c user.email="132190575+aryankahar31@users.noreply.github.com" commit`.
+  Match existing commit-message style (`feat(x):`, `fix(x):` prefixes).
+- **Never invent a committer or co-author identity.** The placeholder
+  `runx maintainer <maintainer@runx.local>` was used previously; `.local` is a reserved
+  non-routable suffix, so it resolves to no GitHub account. It produced
+  `Co-authored-by:` trailers that credit nobody and read as manufactured collaboration.
+  Do not reintroduce it.
+- Use `Co-authored-by:` **only** for a real collaborator with a verified GitHub identity who
+  actually contributed to that commit. Never add it to manufacture collaboration or to chase
+  achievements. Never alter or remove a genuine contributor's attribution.
+- Disclose AI assistance with an `Assisted-by:` trailer where the project or the task requires it.
+  That is a tooling disclosure, not co-authorship.
 - No telemetry, no global PATH/shell-file modification — preserve these guarantees; `runx.toml` always overrides auto-detection.
