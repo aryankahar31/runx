@@ -254,14 +254,25 @@ fn quote_hint_key_posix(key: &str) -> String {
     }
 }
 
+/// True for every code point in PowerShell's `single-quote-character` lexical
+/// production (`'`, U+2018, U+2019, U+201A, U+201B).
+///
+/// PowerShell treats all five as closing delimiters inside a single-quoted
+/// verbatim string, so each must be doubled with itself to remain literal.
+#[cfg(any(windows, test))]
+fn is_powershell_single_quote(ch: char) -> bool {
+    matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+}
+
 /// Format a `[run]` key for Windows PowerShell (`pwsh` / `powershell`).
 ///
 /// Safe bare keys remain unquoted unless they start with `@` (PowerShell's
 /// splatting operator). Everything else uses PowerShell verbatim single-quoted
-/// strings (`'...'` with embedded `'` doubled as `''`), matching `install.ps1`
-/// and `runx completions powershell`, so `$`, `$(...)`, backticks, `;`, `|`,
-/// `&`, `\`, `%`, whitespace, and `"` are all inert when pasted into
-/// PowerShell.
+/// strings (`'...'` with every embedded PowerShell single-quote character —
+/// ASCII `'` plus Unicode U+2018..=U+201B — doubled with itself), matching
+/// `install.ps1` and `runx completions powershell`, so `$`, `$(...)`,
+/// backticks, `;`, `|`, `&`, `\`, `%`, whitespace, smart quotes, and `"` are
+/// all inert when pasted into PowerShell.
 ///
 /// Platform notes:
 /// - `cmd.exe` does not treat `'` as a quote delimiter; `cmd.exe` requires
@@ -274,7 +285,16 @@ fn quote_hint_key_windows(key: &str) -> String {
     if is_safe_bare_key(key) && !key.starts_with('@') {
         key.to_string()
     } else {
-        format!("'{}'", key.replace('\'', "''"))
+        let mut out = String::with_capacity(key.len() + 2);
+        out.push('\'');
+        for ch in key.chars() {
+            if is_powershell_single_quote(ch) {
+                out.push(ch);
+            }
+            out.push(ch);
+        }
+        out.push('\'');
+        out
     }
 }
 
@@ -2019,6 +2039,10 @@ mod tests {
             (r#"say "hi""#, r#"'say "hi"'"#),
             ("don't", r"'don'\''t'"),
             (r"don't\build", r"'don'\''t\build'"),
+            ("team\u{2018}s build", "'team\u{2018}s build'"),
+            ("team\u{2019}s build", "'team\u{2019}s build'"),
+            ("low\u{201A}quote", "'low\u{201A}quote'"),
+            ("rev\u{201B}quote", "'rev\u{201B}quote'"),
         ] {
             assert_eq!(quote_hint_key_posix(key), expected, "key: {key:?}");
         }
@@ -2046,6 +2070,14 @@ mod tests {
             (r#"say "hi""#, r#"'say "hi"'"#),
             ("don't", "'don''t'"),
             (r"don't\build", r"'don''t\build'"),
+            ("team\u{2018}s build", "'team\u{2018}\u{2018}s build'"),
+            ("team\u{2019}s build", "'team\u{2019}\u{2019}s build'"),
+            ("low\u{201A}quote", "'low\u{201A}\u{201A}quote'"),
+            ("rev\u{201B}quote", "'rev\u{201B}\u{201B}quote'"),
+            (
+                "x\u{2019}; Write-Output PWNED; \u{2019}",
+                "'x\u{2019}\u{2019}; Write-Output PWNED; \u{2019}\u{2019}'",
+            ),
         ] {
             assert_eq!(quote_hint_key_windows(key), expected, "key: {key:?}");
         }
