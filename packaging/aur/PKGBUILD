@@ -1,4 +1,4 @@
-# Maintainer: aryankahar31 <maintainer@runx.local>
+# Maintainer: Aryan Kahar <132190575+aryankahar31@users.noreply.github.com>
 pkgname=runx-launcher-bin
 pkgver=__VERSION__
 pkgrel=1
