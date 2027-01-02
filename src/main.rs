@@ -948,16 +948,18 @@ fn provision(
             chosen.version
         };
 
-        let mut spec = runtime::resolve_runtime(&entry.tool, &version)
-            .with_context(|| format!("Failed to resolve runtime {} {version}", entry.tool))?;
-        // A recorded artifact makes the digest itself the integrity
-        // constraint: verify against the bytes the lockfile captured rather
-        // than whatever the vendor's checksum document lists right now, so a
-        // vendor-side mutation of a published archive cannot flow into an
-        // install that is supposed to be reproducible.
-        if let Some(digest) = &entry.pinned_sha256 {
-            spec.pin_digest(digest);
+        let spec = if let Some(digest) = &entry.pinned_sha256 {
+            let url = lockfile
+                .as_ref()
+                .and_then(|lock| lock.get(&entry.tool))
+                .and_then(|runtime| runtime.artifacts.get(&lock::current_platform()))
+                .map(|artifact| artifact.url.as_str())
+                .expect("planned digest came from a current-platform lock artifact");
+            runtime::resolve_locked_runtime(&entry.tool, &version, url, digest)
+        } else {
+            runtime::resolve_runtime(&entry.tool, &version)
         }
+        .with_context(|| format!("Failed to resolve runtime {} {version}", entry.tool))?;
         specs.push((spec, requirement));
     }
 
@@ -1120,6 +1122,15 @@ fn run_command(
         let report = readiness::Report::collect(&project_dir, &config, true);
         eprint!("{}", report.render_preflight());
         if let Some(blocker) = report.blockers().first() {
+            if let Ok(Some(lockfile)) = lock::Lockfile::load(&project_dir) {
+                if let Ok(planned) = lock::plan(&config.runtimes, Some(&lockfile), false) {
+                    for entry in &planned {
+                        if let Some(note) = &entry.note {
+                            eprintln!("  ~ {note}");
+                        }
+                    }
+                }
+            }
             // Name the subject as well as the condition: "not installed" alone
             // does not say whether a runtime or a dependency is missing, which
             // is the confusion RX-UX-03 reported.
@@ -1322,8 +1333,9 @@ fn deps_are_missing(project_dir: &Path, run_dir: &Path) -> bool {
             dep::DepManager::Npm { .. }
             | dep::DepManager::Yarn { .. }
             | dep::DepManager::Pnpm { .. } => {
-                !(run_dir.join("node_modules").is_dir()
-                    || project_dir.join("node_modules").is_dir())
+                dep::has_js_dependencies(project_dir)
+                    && !(run_dir.join("node_modules").is_dir()
+                        || project_dir.join("node_modules").is_dir())
             }
             dep::DepManager::PythonPyproject { .. }
             | dep::DepManager::PythonRequirements { .. }
@@ -1335,8 +1347,9 @@ fn deps_are_missing(project_dir: &Path, run_dir: &Path) -> bool {
                     || project_dir.join("venv").is_dir())
             }
             dep::DepManager::Bun { .. } => {
-                !(run_dir.join("node_modules").is_dir()
-                    || project_dir.join("node_modules").is_dir())
+                dep::has_js_dependencies(project_dir)
+                    && !(run_dir.join("node_modules").is_dir()
+                        || project_dir.join("node_modules").is_dir())
             }
             dep::DepManager::Go { .. } => !project_dir.join("go.sum").is_file(),
             dep::DepManager::Deno { lockfile } => match std::fs::read_to_string(lockfile) {
@@ -1354,7 +1367,13 @@ fn deps_are_missing(project_dir: &Path, run_dir: &Path) -> bool {
 
     // Fallback: if no lockfile-based managers detected but package.json exists,
     // consider deps missing (matching legacy fallback to npm).
-    if !any_missing && detections.is_empty() && project_dir.join("package.json").is_file() {
+    if !any_missing
+        && detections.is_empty()
+        && project_dir.join("package.json").is_file()
+        // An empty package.json has no node_modules even after a successful
+        // install, so absence alone must not imply missing dependencies.
+        && dep::has_js_dependencies(project_dir)
+    {
         // Check if node_modules is missing
         any_missing =
             !(run_dir.join("node_modules").is_dir() || project_dir.join("node_modules").is_dir());
@@ -1550,7 +1569,14 @@ fn doctor_command(verify: bool) -> Result<()> {
     // three questions, and point at the commands that manage it.
     let cache_total = cache::directory_size(&runtimes);
 
+    let project_dir = env::current_dir()
+        .ok()
+        .and_then(|cwd| config::find_project_dir(&cwd));
+    let runtime_advice = project_dir.as_deref().and_then(runtime_table_advice);
     if flags::json() {
+        if let Some(advice) = runtime_advice {
+            notes.push(advice.to_owned());
+        }
         // Structured report on stdout; a failing doctor still exits non-zero
         // with its summary as a JSON error on stderr (via the top-level
         // handler), so scripts can detect failure without parsing this body.
@@ -1587,36 +1613,36 @@ fn doctor_command(verify: bool) -> Result<()> {
     // Python with no recorded digest, say — inside "Project readiness" for a
     // project that uses neither Python nor that runtime.
     let mut project_notes = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
-        if let Some(project_dir) = config::find_project_dir(&cwd) {
-            print_project_detection(&project_dir, &mut project_notes)?;
-            let resolved = config::load_or_detect_runtimes_only(&project_dir)?;
-            print_resolved_paths(&project_dir, &resolved.inner)?;
-
-            // RX-UX-06: the session could not tell whether doctor looked at
-            // dependencies, the lockfile or offline readiness. It did not.
-            // Every check carries its own pass/warn/fail reason.
-            let report =
-                readiness::Report::collect(&project_dir, &resolved.inner, flags::offline());
-            println!("Project readiness in {}:", project_dir.display());
-            for line in readiness::render_section(&report) {
-                println!("{line}");
-            }
-            for note in &project_notes {
-                println!("  ~ {note}");
-            }
-            // Warnings count here, not just blockers: a warn means a
-            // prerequisite is unmet, and printing "everything looks healthy"
-            // under a ✗ or ~ made `runx doctor` useless as a health gate —
-            // `runx dev` exited 1 on a project doctor had just called healthy.
-            // The exit code still reflects cache health only, so anyone using
-            // doctor as a gate keeps the contract they have.
-            not_ready = report
-                .checks()
-                .filter(|check| check.status != readiness::Status::Pass)
-                .map(|check| format!("{}: {}", check.subject, check.detail))
-                .collect();
+    if let Some(project_dir) = project_dir {
+        if let Some(advice) = runtime_advice {
+            project_notes.push(advice.to_owned());
         }
+        print_project_detection(&project_dir, &mut project_notes)?;
+        let resolved = config::load_or_detect_runtimes_only(&project_dir)?;
+        print_resolved_paths(&project_dir, &resolved.inner)?;
+
+        // RX-UX-06: the session could not tell whether doctor looked at
+        // dependencies, the lockfile or offline readiness. It did not.
+        // Every check carries its own pass/warn/fail reason.
+        let report = readiness::Report::collect(&project_dir, &resolved.inner, flags::offline());
+        println!("Project readiness in {}:", project_dir.display());
+        for line in readiness::render_section(&report) {
+            println!("{line}");
+        }
+        for note in &project_notes {
+            println!("  ~ {note}");
+        }
+        // Warnings count here, not just blockers: a warn means a
+        // prerequisite is unmet, and printing "everything looks healthy"
+        // under a ✗ or ~ made `runx doctor` useless as a health gate —
+        // `runx dev` exited 1 on a project doctor had just called healthy.
+        // The exit code still reflects cache health only, so anyone using
+        // doctor as a gate keeps the contract they have.
+        not_ready = report
+            .checks()
+            .filter(|check| check.status != readiness::Status::Pass)
+            .map(|check| format!("{}: {}", check.subject, check.detail))
+            .collect();
     }
 
     println!(
@@ -1665,6 +1691,18 @@ fn doctor_command(verify: bool) -> Result<()> {
         if broken.len() == 1 { "" } else { "s" }
     ))
     .into())
+}
+
+/// Check the original keys before deserialization discards unknown tables.
+/// An unreadable or invalid file should not change JSON doctor's cache verdict.
+fn runtime_table_advice(project_dir: &Path) -> Option<&'static str> {
+    let raw = fs::read_to_string(project_dir.join(config::CONFIG_FILE)).ok()?;
+    let table = raw.parse::<toml::Table>().ok()?;
+    if table.get("runtime").is_some_and(toml::Value::is_table) && !table.contains_key("runtimes") {
+        Some("runx.toml: Did you mean [runtimes] instead of [runtime]? The singular table is ignored.")
+    } else {
+        None
+    }
 }
 
 /// Report what auto-detection would find in the current project, so a
