@@ -321,16 +321,20 @@ runx doctor           # diagnose cache, PATH and detection issues
 runx doctor --verify  # hash cached runtime entry points against recorded digests where available
 runx list             # cached runtimes (alias: runx cache list)
 runx which node       # executable this project's run would use
+runx env              # preview cached runtime versions and managed PATH (read-only)
 runx exec -- make     # run an arbitrary program with the project's runtime PATH
 runx cache list       # also: size, dir, clean, prune (--older-than N, --dry-run)
 runx self update      # verified atomic binary swap (alias: runx upgrade)
 runx completions zsh  # bash, zsh, fish, powershell
 
-runx --json doctor    # machine-readable output (also: cache list/size/dir)
+runx --json doctor    # machine-readable output (also: env, which, cache list/size/dir)
 runx --quiet dev      # suppress banners and progress bars
 runx --offline dev    # block runx network operations, not child networking
 runx --install dev    # install project dependencies before running the command
 ```
+
+Use `runx run env` if your `[run]` table or `package.json` already defines a
+command named `env` (the bare `runx env` invokes the built-in preview).
 
 ### Runtime cache path
 

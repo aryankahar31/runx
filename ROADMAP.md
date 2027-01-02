@@ -19,6 +19,9 @@ deliberately rejected and why.
 - **v0.7.1** — renamed the crates.io package to `runx-launcher`; published the
   crate and five signed platform archives while keeping the command and Rust
   library crate named `runx`.
+- **Unpublished (`main`)** — read-only `runx env` preview for cached runtime
+  versions and managed `PATH` entries (human and `--json` output, no shell
+  activation or downloads).
 
 ## Available and prepared for downstream distribution
 
@@ -34,8 +37,6 @@ deliberately rejected and why.
 - **More runtimes** where a vendor publishes portable archives that meet runx's
   version and verification requirements: .NET, Ruby, PHP, Zig. A runtime that
   cannot meet those requirements will not ship.
-- **`runx env`** — print the resolved environment (`PATH`, versions) for shell
-  debugging without activating anything.
 - **Per-runtime mirrors** — a documented config knob for teams behind a proxy,
   with digest pinning preserved.
 - **Stronger cache verification** — optional full-tree hashing on unlocked runs

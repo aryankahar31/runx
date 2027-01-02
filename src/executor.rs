@@ -73,18 +73,33 @@ pub fn execute_argv(
         .with_context(|| format!("Failed to wait for program `{program}`"))
 }
 
-/// PATH a child gets: runtime bins, then the project venv, then the system.
-fn child_path(runtimes: &[CachedRuntime], project_dir: &Path) -> Result<OsString> {
-    let mut path = isolated_path(runtimes)?;
+/// Managed PATH entries prepended ahead of the system PATH: project venv
+/// (when present), followed by each runtime's bin directories in order.
+pub fn managed_path_entries(runtimes: &[CachedRuntime], project_dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     // Prepend the project's .venv/bin (or venv/bin) to PATH so that commands
     // use the project-local Python and its installed packages — mirroring how
     // Node's node_modules/.bin is implicitly on PATH.
     if let Some(venv_bin) = venv_bin_dir(project_dir) {
-        let mut paths: Vec<PathBuf> = std::env::split_paths(&path).collect();
-        paths.insert(0, venv_bin);
-        path = env::join_paths(paths).context("Failed to build PATH with venv")?;
+        paths.push(venv_bin);
     }
-    Ok(path)
+    for runtime in runtimes {
+        for dir in &runtime.bin_dirs {
+            paths.push(dir.clone());
+        }
+    }
+    paths
+}
+
+/// PATH a child gets: project venv, runtime bins, then the system.
+pub fn child_path(runtimes: &[CachedRuntime], project_dir: &Path) -> Result<OsString> {
+    let mut paths = managed_path_entries(runtimes, project_dir);
+    if let Some(system_path) = env::var_os("PATH") {
+        for entry in env::split_paths(&system_path) {
+            paths.push(entry);
+        }
+    }
+    env::join_paths(paths).context("Failed to build child PATH")
 }
 
 fn shell_command(command: &str) -> Command {
@@ -140,7 +155,7 @@ fn shell_quote(arg: &str) -> String {
 /// Return the `bin` directory of a Python venv in `project_dir`, if it exists.
 ///
 /// Checks both `.venv` and `venv` (the two standard venv directory names).
-fn venv_bin_dir(project_dir: &Path) -> Option<PathBuf> {
+pub fn venv_bin_dir(project_dir: &Path) -> Option<PathBuf> {
     for venv_name in &[".venv", "venv"] {
         let bin = project_dir
             .join(venv_name)
@@ -155,6 +170,7 @@ fn venv_bin_dir(project_dir: &Path) -> Option<PathBuf> {
 /// Build a PATH that prepends runtime bin directories to the existing system
 /// PATH. Runtime dirs come first so cached versions take priority, while all
 /// system tools (git, make, curl, Homebrew, etc.) remain accessible.
+#[cfg(test)]
 fn isolated_path(runtimes: &[CachedRuntime]) -> Result<OsString> {
     let mut paths: Vec<PathBuf> = Vec::new();
 
@@ -280,5 +296,68 @@ mod tests {
             append_passthrough("bun run dev", &["--port".into(), "3000".into()]),
             format!("bun run dev {q_flag} {q_val}")
         );
+    }
+
+    #[test]
+    fn managed_path_entries_orders_venv_before_runtimes_and_matches_child_path_prefix() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let project = dir.path();
+        let venv_bin = project
+            .join(".venv")
+            .join(if cfg!(windows) { "Scripts" } else { "bin" });
+        std::fs::create_dir_all(&venv_bin).expect("create venv bin dir");
+
+        let node = CachedRuntime {
+            root: project.join("node"),
+            bin_dirs: vec![project.join("node").join("bin")],
+        };
+        let python = CachedRuntime {
+            root: project.join("python"),
+            bin_dirs: vec![
+                project.join("python").join("bin"),
+                project.join("python").join("Scripts"),
+            ],
+        };
+        let runtimes = vec![node.clone(), python.clone()];
+
+        let managed = managed_path_entries(&runtimes, project);
+        assert_eq!(
+            managed,
+            vec![
+                venv_bin,
+                node.bin_dirs[0].clone(),
+                python.bin_dirs[0].clone(),
+                python.bin_dirs[1].clone(),
+            ]
+        );
+
+        let full = child_path(&runtimes, project).expect("build child PATH");
+        let full_entries: Vec<PathBuf> = env::split_paths(&full).collect();
+        assert_eq!(&full_entries[..managed.len()], managed.as_slice());
+    }
+
+    #[test]
+    fn managed_path_entries_handles_spaces_and_platform_separators() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let project = dir.path().join("my project");
+        let venv_bin = project
+            .join("venv")
+            .join(if cfg!(windows) { "Scripts" } else { "bin" });
+        std::fs::create_dir_all(&venv_bin).expect("create venv bin dir");
+
+        let runtime_dir = project.join("my tools").join("node 20").join("bin");
+        let runtimes = vec![CachedRuntime {
+            root: project.join("my tools").join("node 20"),
+            bin_dirs: vec![runtime_dir.clone()],
+        }];
+
+        let managed = managed_path_entries(&runtimes, &project);
+        assert_eq!(managed, vec![venv_bin, runtime_dir]);
+
+        let joined = env::join_paths(&managed).expect("join paths with spaces");
+        let expected_sep = if cfg!(windows) { ';' } else { ':' };
+        assert!(joined.to_string_lossy().contains(expected_sep));
+        let round_tripped: Vec<PathBuf> = env::split_paths(&joined).collect();
+        assert_eq!(round_tripped, managed);
     }
 }

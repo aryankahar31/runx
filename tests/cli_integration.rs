@@ -6543,3 +6543,285 @@ fn unquoted_colon_key_in_hand_written_toml_shows_quoting_hint() {
         "expected quoting hint in stderr, got:\n{stderr}"
     );
 }
+
+#[test]
+fn env_previews_multiple_tools_and_venv_order_matching_child_path() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let venv_bin = dir
+        .path()
+        .join(".venv")
+        .join(if cfg!(windows) { "Scripts" } else { "bin" });
+    fs::create_dir_all(&venv_bin).expect("create venv bin");
+
+    let print_path_cmd = if cfg!(windows) {
+        "echo %PATH%"
+    } else {
+        "printf '%s\\n' \"$PATH\""
+    };
+    fs::write(
+        config_path(dir.path()),
+        format!(
+            "[runtimes]\nbun = \"1.1.0\"\nnode = \"20.11.0\"\n\n[run]\nprint_path = '{print_path_cmd}'\n"
+        ),
+    )
+    .expect("write runx.toml");
+    // `bun` lives directly in the runtime root on every platform.
+    let bun_root = home.join("runtimes").join("bun").join("1.1.0");
+    fs::create_dir_all(&bun_root).expect("create bun root");
+    let bun_exe = if cfg!(windows) { "bun.exe" } else { "bun" };
+    fs::write(bun_root.join(bun_exe), vec![0u8; 4096]).expect("write fake bun");
+    fs::write(
+        bun_root.join(".runx-complete.json"),
+        r#"{"tool":"bun","version":"1.1.0","installed_at_secs":0,"runx_version":"test","source_url":"https://example.invalid","sha256":null}"#,
+    )
+    .expect("write bun receipt");
+    plant_runtime(&home, "node", "20.11.0", true);
+
+    let json_out = runx_with_home(dir.path(), &home, &["--json", "env"]);
+    assert_eq!(json_out.status.code(), Some(0), "{}", stderr_of(&json_out));
+    let json: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("parse json");
+
+    let runtimes = json["runtimes"].as_array().expect("runtimes array");
+    assert_eq!(runtimes.len(), 2);
+    assert_eq!(runtimes[0]["tool"], "bun");
+    assert_eq!(runtimes[0]["version"], "1.1.0");
+    assert_eq!(runtimes[1]["tool"], "node");
+    assert_eq!(runtimes[1]["version"], "20.11.0");
+
+    let managed_path: Vec<std::path::PathBuf> = json["managed_path"]
+        .as_array()
+        .expect("managed_path array")
+        .iter()
+        .map(|entry| std::path::PathBuf::from(entry.as_str().expect("string path")))
+        .collect();
+    assert_eq!(managed_path.first(), Some(&venv_bin));
+
+    // Compare against the actual child PATH prefix from running a command offline.
+    let child_out = runx_with_home(
+        dir.path(),
+        &home,
+        &["--offline", "--quiet", "run", "print_path"],
+    );
+    assert_eq!(
+        child_out.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&child_out)
+    );
+    let child_path_str = stdout_of(&child_out);
+    let child_path_line = child_path_str.lines().last().unwrap_or("").trim();
+    let child_entries: Vec<std::path::PathBuf> = std::env::split_paths(child_path_line).collect();
+    assert!(
+        child_entries.len() >= managed_path.len(),
+        "child PATH shorter than managed PATH: {child_entries:?}"
+    );
+    assert_eq!(
+        &child_entries[..managed_path.len()],
+        managed_path.as_slice()
+    );
+
+    let human_out = runx_with_home(dir.path(), &home, &["env"]);
+    assert_eq!(
+        human_out.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&human_out)
+    );
+    let human = stdout_of(&human_out);
+    assert!(human.contains("bun 1.1.0"), "{human}");
+    assert!(human.contains("node 20.11.0"), "{human}");
+    assert!(human.contains(&venv_bin.display().to_string()), "{human}");
+    assert!(!human.contains("export "), "{human}");
+
+    // Also verify cached python resolves offline without hitting api.github.com.
+    fs::write(
+        config_path(dir.path()),
+        "[runtimes]\nnode = \"20.11.0\"\npython = \"3.11.7\"\n",
+    )
+    .expect("write python runx.toml");
+    plant_runtime(&home, "python", "3.11.7", true);
+    let py_out = runx_with_home(dir.path(), &home, &["--offline", "--json", "env"]);
+    assert_eq!(py_out.status.code(), Some(0), "{}", stderr_of(&py_out));
+    let py_json: serde_json::Value = serde_json::from_slice(&py_out.stdout).expect("parse json");
+    assert_eq!(py_json["runtimes"][1]["tool"], "python");
+    assert_eq!(py_json["runtimes"][1]["version"], "3.11.7");
+}
+
+#[test]
+fn env_preserves_paths_with_spaces_and_platform_separators() {
+    let dir = tmp();
+    let project = dir.path().join("my project");
+    let home = dir.path().join("my cache");
+    let venv_bin = project
+        .join("venv")
+        .join(if cfg!(windows) { "Scripts" } else { "bin" });
+    fs::create_dir_all(&venv_bin).expect("create venv bin");
+    fs::write(config_path(&project), "[runtimes]\nnode = \"20.11.0\"\n").expect("write runx.toml");
+    plant_runtime(&home, "node", "20.11.0", true);
+
+    let output = runx_with_home(&project, &home, &["--json", "env"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("parse json");
+
+    let expected_sep = if cfg!(windows) { ";" } else { ":" };
+    assert_eq!(json["path_separator"], expected_sep);
+
+    let managed_path: Vec<std::path::PathBuf> = json["managed_path"]
+        .as_array()
+        .expect("managed_path array")
+        .iter()
+        .map(|entry| std::path::PathBuf::from(entry.as_str().expect("string path")))
+        .collect();
+    assert!(
+        managed_path
+            .iter()
+            .all(|entry| entry.display().to_string().contains(' ')),
+        "expected spaces preserved in {managed_path:?}"
+    );
+
+    let path_prefix = json["path_prefix"].as_str().expect("path_prefix string");
+    assert!(path_prefix.contains(expected_sep), "{path_prefix}");
+    let round_tripped: Vec<std::path::PathBuf> = std::env::split_paths(path_prefix).collect();
+    assert_eq!(round_tripped, managed_path);
+}
+
+#[test]
+fn env_reports_missing_cache_with_actionable_diagnostics() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    fs::write(
+        config_path(dir.path()),
+        "[runtimes]\nnode = \"20.11.0\"\npython = \"3.11.7\"\n",
+    )
+    .expect("write runx.toml");
+
+    let output = runx_with_home(dir.path(), &home, &["env"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("node 20.11.0 is not installed"), "{stderr}");
+    assert!(
+        stderr.contains("python 3.11.7 is not installed"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("runx dev") || stderr.contains("runx install"),
+        "{stderr}"
+    );
+    assert!(!home.join("runtimes").exists(), "env must not create cache");
+    assert!(
+        !dir.path().join("runx.lock").exists(),
+        "env must not write lockfile"
+    );
+
+    let json_output = runx_with_home(dir.path(), &home, &["--json", "env"]);
+    assert_eq!(json_output.status.code(), Some(1));
+    let err_json: serde_json::Value =
+        serde_json::from_slice(&json_output.stderr).expect("parse error json");
+    let msg = err_json["error"].as_str().expect("error string");
+    assert!(msg.contains("node 20.11.0"), "{msg}");
+    assert!(msg.contains("python 3.11.7"), "{msg}");
+}
+
+#[test]
+fn env_collides_with_preexisting_env_key_and_preserves_run_escape_hatch() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    fs::write(
+        config_path(dir.path()),
+        "[runtimes]\nnode = \"20.11.0\"\n\n[run]\nenv = \"echo MARKER_ENV_SCRIPT_RAN\"\n",
+    )
+    .expect("write runx.toml");
+    plant_runtime(&home, "node", "20.11.0", true);
+
+    let builtin = runx_with_home(dir.path(), &home, &["env"]);
+    assert_eq!(builtin.status.code(), Some(0), "{}", stderr_of(&builtin));
+    assert!(
+        !stdout_of(&builtin).contains("MARKER_ENV_SCRIPT_RAN"),
+        "bare `runx env` must run built-in preview, got:\n{}",
+        stdout_of(&builtin)
+    );
+    assert!(stdout_of(&builtin).contains("node 20.11.0"));
+
+    let escaped = runx_with_home(dir.path(), &home, &["run", "env"]);
+    assert_eq!(escaped.status.code(), Some(0), "{}", stderr_of(&escaped));
+    assert!(stdout_of(&escaped).contains("MARKER_ENV_SCRIPT_RAN"));
+    assert!(stderr_of(&escaped).contains("reserved"));
+}
+
+#[test]
+fn env_never_leaks_unrelated_sentinel_env_var_and_leaves_project_untouched() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    fs::write(
+        config_path(dir.path()),
+        "[runtimes]\nnode = \"20.11.0\"\n\n[run]\ndev = \"echo SHOULD_NOT_RUN\"\n",
+    )
+    .expect("write runx.toml");
+    plant_runtime(&home, "node", "20.11.0", true);
+
+    let before_entries: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+
+    for args in [&["env"][..], &["--json", "env"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_runx"))
+            .args(args)
+            .current_dir(dir.path())
+            .env("RUNX_HOME", &home)
+            .env("RUNX_UNRELATED_SENTINEL", "SECRET_SHOULD_NOT_LEAK_42")
+            .output()
+            .expect("run runx env");
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+        let combined = format!("{}\n{}", stdout_of(&output), stderr_of(&output));
+        assert!(!combined.contains("RUNX_UNRELATED_SENTINEL"), "{combined}");
+        assert!(
+            !combined.contains("SECRET_SHOULD_NOT_LEAK_42"),
+            "{combined}"
+        );
+        assert!(!combined.contains("SHOULD_NOT_RUN"), "{combined}");
+        assert!(!combined.contains("export "), "{combined}");
+    }
+
+    let after_entries: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        before_entries, after_entries,
+        "project files must stay untouched"
+    );
+    assert!(!dir.path().join("runx.lock").exists());
+}
+
+#[test]
+fn env_resolves_range_and_lockfile_pin_offline() {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    fs::write(config_path(dir.path()), "[runtimes]\nnode = \"20\"\n").unwrap();
+    plant_runtime(&home, "node", "20.9.0", true);
+    plant_runtime(&home, "node", "20.10.0", true);
+    plant_runtime(&home, "node", "20.11.0", false);
+    plant_runtime(&home, "node", "21.0.0", true);
+
+    let lookup = || {
+        let output = runx_with_home(dir.path(), &home, &["--json", "env"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["runtimes"][0]["version"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(lookup(), "20.10.0");
+
+    fs::write(
+        dir.path().join("runx.lock"),
+        "version = 1\n[runtimes.node]\nrequirement = \"20\"\nversion = \"20.9.0\"\n",
+    )
+    .unwrap();
+    assert_eq!(lookup(), "20.9.0");
+
+    fs::write(config_path(dir.path()), "[runtimes]\nnode = \"19\"\n").unwrap();
+    let miss = runx_with_home(dir.path(), &home, &["env"]);
+    assert_eq!(miss.status.code(), Some(1));
+    assert!(stderr_of(&miss).contains("No cached runtime satisfies node `19`"));
+}

@@ -54,6 +54,45 @@ impl RuntimeSpec {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct RuntimeLayout {
+    pub tool: String,
+    pub version: String,
+    pub executable: String,
+    pub bin_dirs: Vec<PathBuf>,
+}
+
+/// Resolve a runtime's local cache layout without any network access.
+///
+/// Validates `version` through the same chokepoint as [`resolve_runtime`] so
+/// diagnostic commands (`runx which`, `runx env`) stay instant, offline, and
+/// safe against path traversal.
+pub fn resolve_layout(tool: &str, version: &str) -> Result<RuntimeLayout> {
+    let tool = tool.trim().to_ascii_lowercase();
+    crate::version::validate_concrete(&tool, version).map_err(UserError::new)?;
+    let bin_dirs = match tool.as_str() {
+        "node" => node_bin_dirs(),
+        "python" => python_bin_dirs(),
+        "bun" | "deno" => vec![PathBuf::from(".")],
+        "go" => vec![PathBuf::from("bin")],
+        "java" => vec![java_bin_dir()],
+        _ => {
+            return Err(UserError::new(format!(
+                "Unsupported runtime `{tool}`. Supported runtimes: {}.",
+                supported_list()
+            ))
+            .into());
+        }
+    };
+    let executable = executable_name(&tool);
+    Ok(RuntimeLayout {
+        tool,
+        version: version.to_string(),
+        executable,
+        bin_dirs,
+    })
+}
+
 pub fn resolve_runtime(tool: &str, version: &str) -> Result<RuntimeSpec> {
     resolve_runtime_inner(tool, version, None)
 }

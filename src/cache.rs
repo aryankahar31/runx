@@ -140,6 +140,26 @@ pub fn cached_runtime_in(home: &Path, spec: &RuntimeSpec) -> Result<Option<Cache
     }))
 }
 
+/// Read-only cache lookup for diagnostic commands (`runx which`, `runx env`).
+///
+/// Unlike [`cached_runtime_in`], this never adopts a legacy install or writes a
+/// receipt on disk.
+pub fn cached_layout_in(
+    home: &Path,
+    layout: &crate::runtime::RuntimeLayout,
+) -> Option<CachedRuntime> {
+    let root = runtime_root_in(home, &layout.tool, &layout.version);
+    let relative_bin = layout
+        .bin_dirs
+        .first()
+        .map_or(Path::new("."), PathBuf::as_path);
+    if !root.join(relative_bin).join(&layout.executable).is_file() {
+        return None;
+    }
+    let bin_dirs = layout.bin_dirs.iter().map(|dir| root.join(dir)).collect();
+    Some(CachedRuntime { root, bin_dirs })
+}
+
 /// True when a runtime directory carries a valid completion marker.
 pub fn is_complete(root: &Path) -> bool {
     read_receipt(root).is_some()

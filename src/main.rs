@@ -51,6 +51,7 @@ const RESERVED_COMMANDS: &[&str] = &[
     "install",
     "list",
     "which",
+    "env",
     "upgrade",
     "exec",
 ];
@@ -165,6 +166,9 @@ enum Command {
         /// Runtime id, e.g. `node`, `python`, `java`.
         tool: String,
     },
+
+    /// Preview cached runtime versions and managed PATH without running a command.
+    Env,
 
     /// Run a program with this project's runtimes on PATH.
     ///
@@ -323,6 +327,7 @@ fn run(cli: Cli) -> Result<()> {
         Some(Command::Install) => install_command(),
         Some(Command::List) => cli_cache::cache_list(),
         Some(Command::Which { tool }) => which_command(&tool),
+        Some(Command::Env) => env_command(),
         Some(Command::Exec { command }) => exec_command(&command),
         Some(Command::Upgrade) => self_update::update(),
         Some(Command::Run {
@@ -511,43 +516,37 @@ fn detected_source<'a>(result: &'a detect::DetectionResult, tool: &str) -> Optio
         .and_then(|detected| detected.found())
         .map(|runtime| runtime.source.as_str())
 }
-/// `runx which <tool>`: the exact executable a project run would use.
+struct ResolvedCachedRuntime {
+    tool: String,
+    version: String,
+    layout: runtime::RuntimeLayout,
+    cached: cache::CachedRuntime,
+}
+
+/// Resolve one runtime from the local cache without network access or writes.
 ///
-/// Prefers an exact requirement or a lockfile pin; a range without a lock is
-/// answered from the cache (newest installed match) rather than resolving over
-/// the network. `which` is a diagnostic and should stay instant and offline.
-fn which_command(tool: &str) -> Result<()> {
+/// Prefers an exact concrete requirement or matching lockfile pin; a range
+/// without a lock is answered with the newest complete cached match.
+fn resolve_cached_runtime(
+    home: &Path,
+    tool: &str,
+    requirement: Option<&str>,
+    lockfile: Option<&lock::Lockfile>,
+) -> Result<ResolvedCachedRuntime> {
     let tool = tool.trim().to_ascii_lowercase();
-    let home = cache::runx_home()?;
-    let cwd = env::current_dir().context("Failed to determine current directory")?;
-    let project_dir = config::find_project_dir(&cwd);
-
-    let (requirement, lockfile) = match &project_dir {
-        Some(dir) => {
-            let resolved = config::load_or_detect_runtimes_only(dir)?;
-            let requirement = resolved.inner.runtimes.get(&tool).cloned();
-            (requirement, lock::Lockfile::load(dir)?)
-        }
-        None => (None, None),
-    };
-
     let locked = lockfile
-        .as_ref()
         .and_then(|lockfile| lockfile.runtimes.get(&tool))
         .filter(|entry| {
-            requirement
-                .as_deref()
-                .is_none_or(|req| entry.requirement.is_empty() || entry.requirement == req)
+            requirement.is_none_or(|req| entry.requirement.is_empty() || entry.requirement == req)
         })
         .map(|entry| entry.version.clone());
 
-    let version = match &requirement {
-        Some(req) if version::validate_concrete(&tool, req).is_ok() => req.clone(),
+    let version = match requirement {
+        Some(req) if version::validate_concrete(&tool, req).is_ok() => req.to_string(),
         _ => locked
-            .or_else(|| newest_cached_matching(&home, &tool, requirement.as_deref()))
+            .or_else(|| newest_cached_matching(home, &tool, requirement))
             .ok_or_else(|| {
                 let what = requirement
-                    .as_deref()
                     .map(|req| format!("{tool} `{req}`"))
                     .unwrap_or_else(|| tool.clone());
                 error::UserError::new(format!(
@@ -558,26 +557,62 @@ fn which_command(tool: &str) -> Result<()> {
             })?,
     };
 
-    let spec = runtime::resolve_runtime(&tool, &version)
+    let layout = runtime::resolve_layout(&tool, &version)
         .with_context(|| format!("Failed to resolve runtime {tool} {version}"))?;
-    let cached = cache::cached_runtime(&spec)?.ok_or_else(|| {
+    let cached = cache::cached_layout_in(home, &layout).ok_or_else(|| {
         error::UserError::new(format!(
             "{tool} {version} is not installed.\n\
              Hint: run the project command (e.g. `runx dev`) or `runx install` to install it."
         ))
     })?;
-    let executable = cached
+
+    Ok(ResolvedCachedRuntime {
+        tool,
+        version,
+        layout,
+        cached,
+    })
+}
+
+/// `runx which <tool>`: the exact executable a project run would use.
+///
+/// Prefers an exact requirement or a lockfile pin; a range without a lock is
+/// answered from the cache (newest installed match) rather than resolving over
+/// the network. `which` is a diagnostic and should stay instant and offline.
+fn which_command(tool: &str) -> Result<()> {
+    let home = cache::runx_home()?;
+    let cwd = env::current_dir().context("Failed to determine current directory")?;
+    let project_dir = config::find_project_dir(&cwd);
+
+    let (requirement, lockfile) = match &project_dir {
+        Some(dir) => {
+            let resolved = config::load_or_detect_runtimes_only(dir)?;
+            let key = tool.trim().to_ascii_lowercase();
+            let requirement = resolved.inner.runtimes.get(&key).cloned();
+            (requirement, lock::Lockfile::load(dir)?)
+        }
+        None => (None, None),
+    };
+
+    let resolved = resolve_cached_runtime(&home, tool, requirement.as_deref(), lockfile.as_ref())?;
+    let executable = resolved
+        .cached
         .bin_dirs
         .first()
-        .map(|dir| dir.join(&spec.executable))
-        .ok_or_else(|| error::UserError::new(format!("{tool} {version} has no bin directory.")))?;
+        .map(|dir| dir.join(&resolved.layout.executable))
+        .ok_or_else(|| {
+            error::UserError::new(format!(
+                "{} {} has no bin directory.",
+                resolved.tool, resolved.version
+            ))
+        })?;
 
     if flags::json() {
         println!(
             "{}",
             serde_json::json!({
-                "tool": tool,
-                "version": version,
+                "tool": resolved.tool,
+                "version": resolved.version,
                 "path": executable.display().to_string(),
                 "source": project_dir.as_ref().map(|dir| dir.display().to_string()),
             })
@@ -585,6 +620,87 @@ fn which_command(tool: &str) -> Result<()> {
     } else {
         println!("{}", executable.display());
     }
+    Ok(())
+}
+
+/// `runx env`: read-only preview of cached runtime versions and managed PATH
+/// entries that a child process would receive. Never activates a shell, dumps
+/// unrelated environment variables, downloads runtimes, or touches project files.
+fn env_command() -> Result<()> {
+    let (_run_dir, project_dir, config) = load_project_runtimes_only()?;
+    let home = cache::runx_home()?;
+    let lockfile = lock::Lockfile::load(&project_dir)?;
+
+    let mut resolved_runtimes = Vec::new();
+    let mut missing_errors = Vec::new();
+    for (tool, req) in &config.runtimes {
+        match resolve_cached_runtime(&home, tool, Some(req.as_str()), lockfile.as_ref()) {
+            Ok(entry) => resolved_runtimes.push(entry),
+            Err(err) => missing_errors.push(format!("{err:#}")),
+        }
+    }
+
+    if !missing_errors.is_empty() {
+        if missing_errors.len() == 1 {
+            return Err(error::UserError::new(missing_errors.remove(0)).into());
+        }
+        return Err(error::UserError::new(format!(
+            "Some declared runtimes are not available in cache:\n\n{}",
+            missing_errors.join("\n\n")
+        ))
+        .into());
+    }
+
+    let cached_runtimes: Vec<cache::CachedRuntime> = resolved_runtimes
+        .iter()
+        .map(|entry| entry.cached.clone())
+        .collect();
+    let venv = executor::venv_bin_dir(&project_dir);
+    let managed_entries = executor::managed_path_entries(&cached_runtimes, &project_dir);
+    let path_separator = if cfg!(windows) { ";" } else { ":" };
+    let path_prefix = env::join_paths(&managed_entries)
+        .context("Failed to join managed PATH entries")?
+        .to_string_lossy()
+        .into_owned();
+
+    if flags::json() {
+        let payload = serde_json::json!({
+            "project_dir": project_dir.display().to_string(),
+            "runtimes": resolved_runtimes.iter().map(|entry| serde_json::json!({
+                "tool": entry.tool,
+                "version": entry.version,
+                "bin_dirs": entry.cached.bin_dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "venv": venv.as_ref().map(|dir| dir.display().to_string()),
+            "managed_path": managed_entries.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>(),
+            "path_separator": path_separator,
+            "path_prefix": path_prefix,
+        });
+        println!("{payload}");
+        return Ok(());
+    }
+
+    println!("Project: {}", project_dir.display());
+    if resolved_runtimes.is_empty() {
+        println!("Runtimes: none");
+    } else {
+        println!("Runtimes:");
+        for entry in &resolved_runtimes {
+            println!("  {} {}", entry.tool, entry.version);
+        }
+    }
+
+    if managed_entries.is_empty() {
+        println!("Managed PATH: (none)");
+    } else {
+        println!("Managed PATH (prepended to child PATH):");
+        for entry in &managed_entries {
+            println!("  {}", entry.display());
+        }
+        println!("PATH prefix:");
+        println!("  {path_prefix}");
+    }
+
     Ok(())
 }
 
