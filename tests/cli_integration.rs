@@ -2909,17 +2909,85 @@ fn locked_hints_keep_the_command_key_as_one_argument() {
     write_config(
         dir.path(),
         r#"dev = "echo MARKER_DEV"
+test = "echo MARKER_TEST"
+"build:prod" = "echo MARKER_BUILD_PROD"
+lint_all = "echo MARKER_LINT_ALL"
 "two words" = "echo MARKER_SPACE"
+'semi;echo_PWN' = "echo MARKER_SEMI"
+'dollar$HOME' = "echo MARKER_DOLLAR"
+'sub$(echo_HI)' = "echo MARKER_SUBSHELL"
+'tick`id`' = "echo MARKER_BACKTICK"
+'back\slash' = "echo MARKER_BACKSLASH"
+'pipe|cmd' = "echo MARKER_PIPE"
+'amp&cmd' = "echo MARKER_AMP"
 'say "hi"' = "echo MARKER_QUOTE"
 "don't" = "echo MARKER_APOSTROPHE"
+"don't\\build" = "echo MARKER_QUOTE_BACKSLASH"
+"team\u2018s build" = "echo MARKER_U2018"
+"team\u2019s build" = "echo MARKER_U2019"
+"low\u201Aquote" = "echo MARKER_U201A"
+"rev\u201Bquote" = "echo MARKER_U201B"
 "#,
     );
 
+    // Unix hints use POSIX single-quote escaping (`'don'\''t'`, Unicode quotes
+    // unchanged); Windows hints use PowerShell verbatim single-quote escaping,
+    // doubling ASCII `'` and Unicode U+2018..=U+201B.
+    let apostrophe_shown = if cfg!(windows) {
+        "'don''t'"
+    } else {
+        r"'don'\''t'"
+    };
+    let quote_backslash_shown = if cfg!(windows) {
+        r"'don''t\build'"
+    } else {
+        r"'don'\''t\build'"
+    };
+    let u2018_shown = if cfg!(windows) {
+        "'team\u{2018}\u{2018}s build'"
+    } else {
+        "'team\u{2018}s build'"
+    };
+    let u2019_shown = if cfg!(windows) {
+        "'team\u{2019}\u{2019}s build'"
+    } else {
+        "'team\u{2019}s build'"
+    };
+    let u201a_shown = if cfg!(windows) {
+        "'low\u{201A}\u{201A}quote'"
+    } else {
+        "'low\u{201A}quote'"
+    };
+    let u201b_shown = if cfg!(windows) {
+        "'rev\u{201B}\u{201B}quote'"
+    } else {
+        "'rev\u{201B}quote'"
+    };
+
     for (key, shown, marker) in [
         ("dev", "dev", "MARKER_DEV"),
-        ("two words", r#""two words""#, "MARKER_SPACE"),
-        (r#"say "hi""#, r#""say \"hi\"""#, "MARKER_QUOTE"),
-        ("don't", r#""don't""#, "MARKER_APOSTROPHE"),
+        ("test", "test", "MARKER_TEST"),
+        ("build:prod", "build:prod", "MARKER_BUILD_PROD"),
+        ("lint_all", "lint_all", "MARKER_LINT_ALL"),
+        ("two words", "'two words'", "MARKER_SPACE"),
+        ("semi;echo_PWN", "'semi;echo_PWN'", "MARKER_SEMI"),
+        ("dollar$HOME", "'dollar$HOME'", "MARKER_DOLLAR"),
+        ("sub$(echo_HI)", "'sub$(echo_HI)'", "MARKER_SUBSHELL"),
+        ("tick`id`", "'tick`id`'", "MARKER_BACKTICK"),
+        (r"back\slash", r"'back\slash'", "MARKER_BACKSLASH"),
+        ("pipe|cmd", "'pipe|cmd'", "MARKER_PIPE"),
+        ("amp&cmd", "'amp&cmd'", "MARKER_AMP"),
+        (r#"say "hi""#, r#"'say "hi"'"#, "MARKER_QUOTE"),
+        ("don't", apostrophe_shown, "MARKER_APOSTROPHE"),
+        (
+            r"don't\build",
+            quote_backslash_shown,
+            "MARKER_QUOTE_BACKSLASH",
+        ),
+        ("team\u{2018}s build", u2018_shown, "MARKER_U2018"),
+        ("team\u{2019}s build", u2019_shown, "MARKER_U2019"),
+        ("low\u{201A}quote", u201a_shown, "MARKER_U201A"),
+        ("rev\u{201B}quote", u201b_shown, "MARKER_U201B"),
     ] {
         let hint = format!("`runx run {shown} --locked`");
         for (args, code) in [(["--locked", key], 2), ([key, "--locked"], 1)] {
@@ -2934,6 +3002,180 @@ fn locked_hints_keep_the_command_key_as_one_argument() {
         let output = runx(dir.path(), &["run", key, "--locked"]);
         assert!(output.status.success(), "{}", stderr_of(&output));
         assert!(stdout_of(&output).contains(marker), "{key}");
+    }
+}
+
+/// Extract the `run <quoted-key> --locked` command tail from a `--locked`
+/// diagnostic so shell round-trip tests execute the exact string runx printed.
+fn extract_locked_run_suffix(stderr: &str) -> String {
+    let prefix = "`--locked` needs the explicit form: `runx ";
+    let rest = stderr
+        .split_once(prefix)
+        .unwrap_or_else(|| panic!("missing locked hint prefix in stderr:\n{stderr}"))
+        .1;
+    let end = rest
+        .rfind(" --locked`")
+        .unwrap_or_else(|| panic!("missing ` --locked`` terminator in stderr:\n{stderr}"));
+    format!("{} --locked", &rest[..end])
+}
+
+/// Feed the exact `--locked` hints emitted on stderr through a real shell
+/// (`pwsh` / `powershell` on Windows, `/bin/sh` on Unix) and verify every key
+/// arrives at `runx` intact with zero command execution or variable expansion.
+#[test]
+fn locked_hints_round_trip_through_the_platform_shell() {
+    let dir = tmp();
+    write_config(
+        dir.path(),
+        r#"dev = "echo MARKER_RT_DEV"
+"build:prod" = "echo MARKER_RT_COLON"
+"pkg@1.0" = "echo MARKER_RT_AT_MID"
+"@scope/build" = "echo MARKER_RT_AT_SCOPE"
+"@a.b" = "echo MARKER_RT_AT_DOT"
+"two words" = "echo MARKER_RT_SPACE"
+'semi;echo PWNED' = "echo MARKER_RT_SEMI"
+'dollar$HOME' = "echo MARKER_RT_DOLLAR"
+'sub$(echo PWNED)' = "echo MARKER_RT_SUBSHELL"
+'tick`echo PWNED`' = "echo MARKER_RT_BACKTICK"
+'back\slash' = "echo MARKER_RT_BACKSLASH"
+'pipe|echo PWNED' = "echo MARKER_RT_PIPE"
+'amp&echo PWNED' = "echo MARKER_RT_AMP"
+'say "hi"' = "echo MARKER_RT_DQUOTE"
+"don't" = "echo MARKER_RT_APOSTROPHE"
+"don't\\build" = "echo MARKER_RT_QUOTE_BACKSLASH"
+"left\u2018quote" = "echo MARKER_RT_U2018"
+"right\u2019quote" = "echo MARKER_RT_U2019"
+"low\u201Aquote" = "echo MARKER_RT_U201A"
+"rev\u201Bquote" = "echo MARKER_RT_U201B"
+"x\u2019; Write-Output PWNED; \u2019" = "echo MARKER_RT_SMART_INJECT"
+"#,
+    );
+
+    let cases = [
+        ("dev", "MARKER_RT_DEV", false),
+        ("build:prod", "MARKER_RT_COLON", false),
+        ("pkg@1.0", "MARKER_RT_AT_MID", false),
+        ("@scope/build", "MARKER_RT_AT_SCOPE", false),
+        ("@a.b", "MARKER_RT_AT_DOT", false),
+        ("two words", "MARKER_RT_SPACE", false),
+        ("semi;echo PWNED", "MARKER_RT_SEMI", false),
+        ("dollar$HOME", "MARKER_RT_DOLLAR", false),
+        ("sub$(echo PWNED)", "MARKER_RT_SUBSHELL", false),
+        ("tick`echo PWNED`", "MARKER_RT_BACKTICK", false),
+        (r"back\slash", "MARKER_RT_BACKSLASH", false),
+        ("pipe|echo PWNED", "MARKER_RT_PIPE", false),
+        ("amp&echo PWNED", "MARKER_RT_AMP", false),
+        (r#"say "hi""#, "MARKER_RT_DQUOTE", true),
+        ("don't", "MARKER_RT_APOSTROPHE", false),
+        (r"don't\build", "MARKER_RT_QUOTE_BACKSLASH", false),
+        ("left\u{2018}quote", "MARKER_RT_U2018", false),
+        ("right\u{2019}quote", "MARKER_RT_U2019", false),
+        ("low\u{201A}quote", "MARKER_RT_U201A", false),
+        ("rev\u{201B}quote", "MARKER_RT_U201B", false),
+        (
+            "x\u{2019}; Write-Output PWNED; \u{2019}",
+            "MARKER_RT_SMART_INJECT",
+            false,
+        ),
+    ];
+
+    let mut extracted = Vec::with_capacity(cases.len());
+    for (key, marker, needs_ps73_native_quotes) in cases {
+        let before = runx(dir.path(), &["--locked", key]);
+        let after = runx(dir.path(), &[key, "--locked"]);
+        let suffix_before = extract_locked_run_suffix(&stderr_of(&before));
+        let suffix_after = extract_locked_run_suffix(&stderr_of(&after));
+        assert_eq!(
+            suffix_before, suffix_after,
+            "both flag orders must emit the same hint for {key:?}"
+        );
+        extracted.push((suffix_before, marker, needs_ps73_native_quotes));
+    }
+
+    let cache_home = dir.path().join(".runx-test-home");
+    if cfg!(windows) {
+        let ps_exe = if Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "exit 0"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            "pwsh"
+        } else {
+            "powershell"
+        };
+
+        // Prefix with a UTF-8 BOM so both Windows PowerShell 5.1 and pwsh 7+
+        // decode non-ASCII U+2018..=U+201B code points as UTF-8 regardless of
+        // the runner's active ANSI code page.
+        let mut script = String::from("\u{FEFF}$ErrorActionPreference = 'Stop'\n");
+        for (idx, (suffix, marker, needs_ps73_native_quotes)) in extracted.iter().enumerate() {
+            if *needs_ps73_native_quotes {
+                script.push_str("if ($PSVersionTable.PSVersion -ge [version]'7.3') {\n");
+            }
+            script.push_str(&format!(
+                "$out = (& $env:RUNX_BIN {suffix} 2>&1) | Out-String\n\
+                 if ($LASTEXITCODE -ne 0) {{ throw \"case {idx} exited with ${{LASTEXITCODE}}: $out\" }}\n\
+                 if (-not $out.Contains('{marker}')) {{ throw \"case {idx} missing {marker}: $out\" }}\n\
+                 if ($out.Contains('PWNED')) {{ throw \"case {idx} executed injected payload: $out\" }}\n"
+            ));
+            if *needs_ps73_native_quotes {
+                script.push_str("}\n");
+            }
+        }
+
+        let script_path = dir.path().join("roundtrip.ps1");
+        fs::write(&script_path, script).expect("write roundtrip.ps1");
+        let output = Command::new(ps_exe)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script_path)
+            .current_dir(dir.path())
+            .env("RUNX_BIN", env!("CARGO_BIN_EXE_runx"))
+            .env("RUNX_HOME", &cache_home)
+            .output()
+            .expect("invoke PowerShell for hint round-trip");
+        assert!(
+            output.status.success(),
+            "{ps_exe} round-trip failed:\nstdout:\n{}\nstderr:\n{}",
+            stdout_of(&output),
+            stderr_of(&output)
+        );
+    } else {
+        let mut script = String::from("#!/bin/sh\nset -eu\n");
+        for (idx, (suffix, marker, _)) in extracted.iter().enumerate() {
+            script.push_str(&format!(
+                "out=$(\"$RUNX_BIN\" {suffix} 2>&1)\n\
+                 case \"$out\" in\n\
+                   *{marker}*) ;;\n\
+                   *) echo \"case {idx} missing {marker}: $out\" >&2; exit 1 ;;\n\
+                 esac\n\
+                 case \"$out\" in\n\
+                   *PWNED*) echo \"case {idx} executed injected payload: $out\" >&2; exit 1 ;;\n\
+                 esac\n"
+            ));
+        }
+
+        let script_path = dir.path().join("roundtrip.sh");
+        fs::write(&script_path, script).expect("write roundtrip.sh");
+        let output = Command::new("/bin/sh")
+            .arg(&script_path)
+            .current_dir(dir.path())
+            .env("RUNX_BIN", env!("CARGO_BIN_EXE_runx"))
+            .env("RUNX_HOME", &cache_home)
+            .env("HOME", "/expanded-home")
+            .output()
+            .expect("invoke /bin/sh for hint round-trip");
+        assert!(
+            output.status.success(),
+            "/bin/sh round-trip failed:\nstdout:\n{}\nstderr:\n{}",
+            stdout_of(&output),
+            stderr_of(&output)
+        );
     }
 }
 

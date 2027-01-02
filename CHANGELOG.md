@@ -13,6 +13,15 @@ compare view or commit.
 - `runx doctor` now suggests `[runtimes]` when `runx.toml` contains only the
   singular `[runtime]` table for runtime pins (#104).
 
+### Fixed
+
+- `--locked` error hints (`runx --locked <key>` and `runx <key> --locked`) now
+  quote any command key outside `[A-Za-z0-9._:/@-]+` using platform-appropriate
+  single-quote escaping (POSIX `'...'` with `'\''` on Unix; PowerShell `'...'`
+  doubling ASCII and Unicode single-quote characters on Windows) so shell
+  metacharacters like `;`, `$`, `$(...)`, backticks, `\`, `|`, and `&` stay
+  inert when copied (#124).
+
 ## v0.7.4 — 2027-01-01
 
 Community maintenance and ergonomics release featuring 10 merged external PRs
