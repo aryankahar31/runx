@@ -9,15 +9,15 @@ needs source and Cargo hashes, and each downstream repository must accept its
 own submission. These are manual steps, tracked in
 [`../LAUNCH_CHECKLIST.md`](../LAUNCH_CHECKLIST.md).
 
-| Channel | v0.7.1 status | Template / publish target |
+| Channel | v0.7.4 status | Template / publish target |
 | --- | --- | --- |
 | Cargo / cargo-binstall | Available now | Published package `runx-launcher`; binary and library `runx` |
-| Homebrew | Available now | `homebrew/runx-launcher.rb`; published in `aryankahar31/homebrew-tap` (`aryankahar31/tap/runx-launcher`) |
+| Homebrew | Available now | `homebrew/runx-launcher.rb`; published in `aryankahar31/homebrew-tap` (`aryankahar31/tap/runx-launcher`), not upstream Homebrew |
 | Winget | Planned / pending submission | Three `aryankahar31.runx-launcher` manifests; `microsoft/winget-pkgs` PR |
 | Scoop | Available now | `scoop/runx-launcher.json`; published in `aryankahar31/scoop-bucket` |
 | AUR | Planned / pending submission | `aur/PKGBUILD`; AUR `runx-launcher-bin` (blocked: Arch registration temporarily closed) |
 | Nix | Planned / pending submission | `nix/flake.nix`, `nix/package.nix`; package `runx-launcher` |
-| npm | Planned / pending submission | Package `runx-launcher`; exposes command `runx` |
+| npm | Available now | Package `runx-launcher`; exposes command `runx` |
 
 ## Local checks
 
