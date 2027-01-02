@@ -21,7 +21,7 @@
 //!    open-ended `*`, resolved to the newest published release)
 //!
 //! A generic `package.json` alone is **not** a Bun indicator: a Node project
-//! can contain one without using Bun. Only the files above are authoritative.
+//! can contain one without using Bun.
 //!
 //! **Go**
 //! 1. `.go-version`
@@ -30,6 +30,8 @@
 //! **Deno**
 //! 1. `.dvmrc` (the dvm convention, also adopted by mise and bob)
 //! 2. `.deno-version`
+//!
+//! Project-local `.tool-versions` fills in runtimes with no ecosystem-specific hint.
 //!
 //! **Range resolution**: version hints are parsed with [`crate::version::Req`].
 //! A hint that cannot be turned into a concrete version — because it has no
@@ -148,15 +150,45 @@ impl DetectionResult {
 ///
 /// This function is purely read-only — it never writes to disk.
 pub fn detect_runtimes(dir: &Path) -> DetectionResult {
+    let fallback = detect_tool_versions(dir).unwrap_or_default();
     DetectionResult {
-        node: detect_node(dir),
-        python: detect_python(dir),
-        bun: detect_bun(dir),
-        go: detect_go(dir),
-        deno: detect_deno(dir),
-        java: detect_java(dir),
+        node: detect_node(dir).or(fallback.node),
+        python: detect_python(dir).or(fallback.python),
+        bun: detect_bun(dir).or(fallback.bun),
+        go: detect_go(dir).or(fallback.go),
+        deno: detect_deno(dir).or(fallback.deno),
+        java: detect_java(dir).or(fallback.java),
         inferred_commands: infer_commands(dir),
     }
+}
+
+/// Only a project-local file with a supported entry can mark a project root.
+pub(crate) fn detect_tool_versions(dir: &Path) -> Option<DetectionResult> {
+    let path = dir.join(".tool-versions");
+    if !path.is_file() || dirs::home_dir().as_deref() == Some(dir) {
+        return None;
+    }
+    let contents = read_file_to_string_lossy(&path)?;
+    let mut result = DetectionResult::default();
+    for line in contents.lines() {
+        let entry = line.split_once('#').map_or(line, |(entry, _)| entry);
+        let mut fields = entry.split_whitespace();
+        let (Some(tool), Some(version)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let slot = match tool {
+            "nodejs" => &mut result.node,
+            "python" => &mut result.python,
+            "golang" => &mut result.go,
+            "java" => &mut result.java,
+            "bun" => &mut result.bun,
+            "deno" => &mut result.deno,
+            _ => continue,
+        };
+        slot.get_or_insert_with(|| record_hint(version, ".tool-versions"));
+    }
+    let has_hint = result.slots().iter().any(|(_, hint)| hint.is_some());
+    has_hint.then_some(result)
 }
 
 // ── Node.js detection ─────────────────────────────────────────────────────────
@@ -542,6 +574,87 @@ mod tests {
 
     fn tmp() -> TempDir {
         tempfile::tempdir().expect("create temp dir")
+    }
+
+    #[test]
+    fn tool_versions_maps_supported_tools_and_ignores_comments() {
+        let dir = tmp();
+        fs::write(
+            dir.path().join(".tool-versions"),
+            "# nodejs 16\n\nruby 3.3\nnodejs\tv20.11.0 18.0.0 # pinned\n\
+             python\npython 3.12 # project\ngolang 1.22.2\njava 21\nbun 1.1.0\ndeno 2.0.0\n",
+        )
+        .unwrap();
+        let result = detect_runtimes(dir.path());
+        for (slot, expected) in [
+            (result.node, "20.11.0"),
+            (result.python, "3.12"),
+            (result.go, "1.22.2"),
+            (result.java, "21"),
+            (result.bun, "1.1.0"),
+            (result.deno, "2.0.0"),
+        ] {
+            let hint = slot.expect("missing runtime");
+            let runtime = hint.found().expect("valid hint");
+            assert_eq!(runtime.requirement, expected);
+            assert_eq!(runtime.source, ".tool-versions");
+        }
+    }
+
+    #[test]
+    fn tool_versions_only_fills_missing_hints() {
+        let dir = tmp();
+        fs::write(
+            dir.path().join(".tool-versions"),
+            "nodejs 18\npython invalid\ngolang # no version\ngo 1.23\ndeno 2\njava 21\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join(".nvmrc"), "20").unwrap();
+        fs::write(dir.path().join(".dvmrc"), "invalid").unwrap();
+        let result = detect_runtimes(dir.path());
+        assert_eq!(node_of(&result).requirement, "20");
+        assert!(result.go.is_none());
+        assert_eq!(result.java.unwrap().found().unwrap().requirement, "21");
+        assert!(matches!(
+            result.deno,
+            Some(Detected::Unresolvable { source, .. }) if source == ".dvmrc"
+        ));
+        assert!(matches!(
+            result.python,
+            Some(Detected::Unresolvable { source, .. }) if source == ".tool-versions"
+        ));
+    }
+
+    #[test]
+    fn tool_versions_marks_project_root_but_explicit_config_wins() {
+        let dir = tmp();
+        fs::write(dir.path().join(".tool-versions"), "nodejs 18\npython 3.12").unwrap();
+        let subdir = dir.path().join("src");
+        fs::create_dir(&subdir).unwrap();
+        assert_eq!(
+            crate::config::find_project_dir(&subdir).as_deref(),
+            Some(dir.path())
+        );
+        fs::write(dir.path().join(".nvmrc"), "20").unwrap();
+        fs::write(dir.path().join("runx.toml"), "[runtimes]\nnode = \"22\"\n").unwrap();
+        let resolved = crate::config::load_or_detect_runtimes_only(dir.path()).unwrap();
+        assert_eq!(resolved.inner.runtimes["node"], "22");
+        assert!(!resolved.inner.runtimes.contains_key("python"));
+    }
+
+    #[test]
+    fn empty_or_unsupported_tool_versions_does_not_hide_parent_project() {
+        let dir = tmp();
+        fs::write(dir.path().join("runx.toml"), "[runtimes]\nnode = \"22\"\n").unwrap();
+        let child = dir.path().join("src");
+        fs::create_dir(&child).unwrap();
+        for contents in ["", "# nothing here\nruby 3.3\npython # missing\n"] {
+            fs::write(child.join(".tool-versions"), contents).unwrap();
+            assert_eq!(
+                crate::config::find_project_dir(&child).as_deref(),
+                Some(dir.path())
+            );
+        }
     }
 
     /// The detected requirement for `node`, panicking with context if absent.

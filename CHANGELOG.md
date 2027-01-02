@@ -10,6 +10,8 @@ compare view or commit.
 
 ### Added
 
+- Runx now reads project-local `.tool-versions` entries for Node.js, Python,
+  Go, Java, Bun and Deno when a runtime has no ecosystem-specific hint (#118).
 - `runx doctor` now suggests `[runtimes]` when `runx.toml` contains only the
   singular `[runtime]` table for runtime pins (#104).
 
