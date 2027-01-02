@@ -20,11 +20,14 @@ deliberately rejected and why.
   crate and five signed platform archives while keeping the command and Rust
   library crate named `runx`.
 
-## Prepared for downstream submission
+## Available and prepared for downstream distribution
 
-- npm, Homebrew, Winget, Scoop, AUR, and Nix templates use `runx-launcher`;
-  their downstream submissions remain pending. Winget schema validation and
-  Nix source/Cargo hashes still need manual work.
+- **Available:** npm (`runx-launcher`) and Homebrew through the
+  `aryankahar31/homebrew-tap` tap. The Homebrew formula is published
+  in the project's tap; this does not mean it is included in
+  upstream Homebrew.
+- **Pending submission:** Winget, Scoop, AUR, and Nix. Winget
+  schema validation and Nix source/Cargo hashes still need manual work.
 
 ## Planned (ordered by demand, not dates)
 
